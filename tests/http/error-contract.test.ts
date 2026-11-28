@@ -1133,7 +1133,7 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
       expect(
         await failureLevels('zone-unavailable', 'nws_get_zone_forecast', { zone_id: 'PRZ001' }),
       ).toEqual(['warning']);
-      // A coastal marine zone with no text forecast is a modeled outcome, not an outage.
+      // A coastal marine zone with no zone forecast is a modeled outcome, not an outage.
       expect(
         await failureLevels('zone-marine', 'nws_get_zone_forecast', { zone_id: 'LMZ645' }),
       ).toEqual(['notice']);
@@ -1378,7 +1378,7 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
         description: expect.any(String),
         default: 'AFD',
         type: 'string',
-        enum: ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF'],
+        enum: ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF', 'CWF', 'NSH', 'GLF', 'OFF'],
       });
       expect(discussion?.required).toEqual(['office']);
 

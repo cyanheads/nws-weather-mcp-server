@@ -14,9 +14,11 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { encodeCursor } from '@cyanheads/mcp-ts-core/utils';
+import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatTimestamp } from '@/mcp-server/tools/format-utils.js';
 import { observationFeature, stationInfoResponse } from '../fixtures/nws-responses.js';
+import { recordCounters } from '../helpers/counter-recorder.js';
 
 const API = 'https://api.weather.gov';
 const STATION_URL = `${API}/stations/KSEA`;
@@ -504,12 +506,23 @@ describe('nws_get_observation_history', () => {
       expect(text).not.toContain('**Applied Limit:**');
     });
 
+    /** The hint `decodeCursor` sends for a token it cannot read or whose window is not a safe integer. */
+    const DECODER_HINT =
+      'Omit cursor to start from the first page, or pass the next-page cursor from the previous response unchanged.';
+    /** The hint this tool sends for a token that decodes but that it never mints. */
+    const TOOL_HINT =
+      'Omit cursor to start from the latest observation, or pass the nextCursor from the previous response unchanged.';
+    /** A raw token, for a window `encodeCursor` refuses to mint. */
+    const raw = (state: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(state)).toString('base64url');
+
     it.each([
-      ['not base64 JSON', '!!not-a-cursor!!'],
-      ['a paging cursor with no end', encodeCursor({ offset: 0, limit: 5 })],
+      ['not base64 JSON', '!!not-a-cursor!!', DECODER_HINT],
+      ['a paging cursor with no end', encodeCursor({ offset: 0, limit: 5 }), TOOL_HINT],
       [
         'a calendar-invalid end',
         encodeCursor({ offset: 0, limit: 5, end: '2026-02-30T00:00:00+00:00' }),
+        TOOL_HINT,
       ],
       [
         'a start not before end',
@@ -519,53 +532,69 @@ describe('nws_get_observation_history', () => {
           start: '2026-09-30T12:00:00Z',
           end: '2026-09-30T11:00:00+00:00',
         }),
+        TOOL_HINT,
       ],
       [
         'a limit past the cap',
         encodeCursor({ offset: 0, limit: 500, end: '2026-09-30T11:00:00Z' }),
+        TOOL_HINT,
       ],
-      ['a fractional limit', encodeCursor({ offset: 0, limit: 2.5, end: '2026-09-30T11:00:00Z' })],
-      ['a zero limit', encodeCursor({ offset: 0, limit: 0, end: '2026-09-30T11:00:00Z' })],
-      ['a negative limit', encodeCursor({ offset: 0, limit: -3, end: '2026-09-30T11:00:00Z' })],
+      [
+        'a fractional limit',
+        raw({ offset: 0, limit: 2.5, end: '2026-09-30T11:00:00Z' }),
+        DECODER_HINT,
+      ],
+      ['a zero limit', raw({ offset: 0, limit: 0, end: '2026-09-30T11:00:00Z' }), DECODER_HINT],
+      [
+        'a negative limit',
+        raw({ offset: 0, limit: -3, end: '2026-09-30T11:00:00Z' }),
+        DECODER_HINT,
+      ],
+      // The tool keys its pages by time and never reads `offset`, but the decoder still checks it.
+      [
+        'an offset past the safe-integer range',
+        raw({ offset: 2 ** 53, limit: 5, end: '2026-09-30T11:00:00Z' }),
+        DECODER_HINT,
+      ],
     ])(
       'rejects a cursor that is %s as InvalidParams (invalid_cursor) with no request',
-      async (_label, cursor) => {
+      async (_label, cursor, hint) => {
         const { error } = errorOf(await runToolContract(tool, { station_id: 'KSEA', cursor }));
 
         expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
         expect(error.data?.reason).toBe('invalid_cursor');
-        expect(error.data?.recovery?.hint).toContain('nextCursor');
+        expect(error.data?.recovery?.hint).toBe(hint);
         expect(http.calls).toHaveLength(0);
       },
     );
   });
 
   // ---------------------------------------------------------------------------
-  // Oversized limit (issue #53)
+  // Oversized limit (issues #53, #88)
   // ---------------------------------------------------------------------------
 
-  describe('limit past the 100-observation cap', () => {
-    const CLAMP = 'Requested limit 101 exceeds the per-page cap of 100; this page holds up to 100.';
+  describe('limit past the 499-observation cap', () => {
+    const CLAMP = 'Requested limit 500 exceeds the per-page cap of 499; this page holds up to 499.';
 
-    it('serves 100, discloses the clamp ahead of the truncation notice on both surfaces, and continues 100 per page', async () => {
-      const all = history(250);
+    it('serves 499, discloses the clamp ahead of the truncation notice on both surfaces, and continues 499 per page', async () => {
+      const all = history(1100);
       http.route(stationRoute(), observationsRoute(all));
 
-      const first = successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 101 }));
+      const first = successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 500 }));
 
-      expect(first.data.observations).toHaveLength(100);
+      expect(first.data.observations).toHaveLength(499);
       expect(first.data).toMatchObject({
-        shown: 100,
+        shown: 499,
         truncated: true,
-        cap: 100,
-        requestedLimit: 101,
-        effectiveLimit: 100,
+        cap: 499,
+        requestedLimit: 500,
+        effectiveLimit: 499,
       });
-      const notice = `${CLAMP} Returned 100 observations, the page limit; older observations remain in this window. Pass nextCursor back as cursor to continue from before ${all[99]}.`;
+      const notice = `${CLAMP} Returned 499 observations, the page limit; older observations remain in this window. Pass nextCursor back as cursor to continue from before ${all[498]}.`;
       expect(first.data.notice).toBe(notice);
       expect(first.text).toContain(notice);
-      expect(first.text).toContain('**Requested Limit:** 101');
-      expect(first.text).toContain('**Applied Limit:** 100');
+      expect(first.text).toContain('**Requested Limit:** 500');
+      expect(first.text).toContain('**Applied Limit:** 499');
 
       const second = successOf(
         await runToolContract(tool, { station_id: 'KSEA', cursor: first.data.nextCursor! }),
@@ -574,12 +603,12 @@ describe('nws_get_observation_history', () => {
         await runToolContract(tool, { station_id: 'KSEA', cursor: second.data.nextCursor! }),
       );
 
-      expect(second.data.observations.map((o) => o.timestamp)).toEqual(all.slice(100, 200));
-      expect(third.data.observations.map((o) => o.timestamp)).toEqual(all.slice(200));
+      expect(second.data.observations.map((o) => o.timestamp)).toEqual(all.slice(499, 998));
+      expect(third.data.observations.map((o) => o.timestamp)).toEqual(all.slice(998));
       expect(third.data).not.toHaveProperty('nextCursor');
-      // Continued pages keep the applied 100 and disclose no clamp.
+      // Continued pages keep the applied 499 and disclose no clamp.
       expect(second.data.notice).toBe(
-        `Returned 100 observations, the page limit; older observations remain in this window. Pass nextCursor back as cursor to continue from before ${all[199]}.`,
+        `Returned 499 observations, the page limit; older observations remain in this window. Pass nextCursor back as cursor to continue from before ${all[997]}.`,
       );
       expect(third.data).not.toHaveProperty('notice');
       for (const page of [second, third]) {
@@ -587,7 +616,8 @@ describe('nws_get_observation_history', () => {
         expect(page.data).not.toHaveProperty('effectiveLimit');
         expect(page.text).not.toContain('per-page cap');
       }
-      expect(listCalls().map((u) => u.searchParams.get('limit'))).toEqual(['101', '101', '101']);
+      // One past the page, NWS's own per-request maximum.
+      expect(listCalls().map((u) => u.searchParams.get('limit'))).toEqual(['500', '500', '500']);
     });
 
     it('discloses the clamp alone when the window fits one page', async () => {
@@ -601,12 +631,12 @@ describe('nws_get_observation_history', () => {
       expect(data.observations).toHaveLength(30);
       expect(data).not.toHaveProperty('nextCursor');
       expect(data).not.toHaveProperty('truncated');
-      expect(data).toMatchObject({ requestedLimit: 1_000_000, effectiveLimit: 100 });
+      expect(data).toMatchObject({ requestedLimit: 1_000_000, effectiveLimit: 499 });
       expect(data.notice).toBe(
-        'Requested limit 1000000 exceeds the per-page cap of 100; this page holds up to 100.',
+        'Requested limit 1000000 exceeds the per-page cap of 499; this page holds up to 499.',
       );
-      expect(text).toContain('**Applied Limit:** 100');
-      expect(listCalls()[0]!.searchParams.get('limit')).toBe('101');
+      expect(text).toContain('**Applied Limit:** 499');
+      expect(listCalls()[0]!.searchParams.get('limit')).toBe('500');
     });
 
     it('composes the clamp with the empty-window notice', async () => {
@@ -617,7 +647,7 @@ describe('nws_get_observation_history', () => {
           station_id: 'KSEA',
           start: '2026-09-01T00:00:00Z',
           end: '2026-09-02T00:00:00Z',
-          limit: 101,
+          limit: 500,
         }),
       );
 
@@ -626,16 +656,49 @@ describe('nws_get_observation_history', () => {
       );
     });
 
-    it('serves a limit of exactly 100 with no clamp disclosure', async () => {
+    it('serves a limit of exactly 499 with no clamp disclosure, asking NWS for 500', async () => {
       http.route(stationRoute(), observationsRoute(history(30)));
 
-      const { data } = successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 100 }));
+      const { data } = successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 499 }));
 
       expect(data.observations).toHaveLength(30);
       expect(data).not.toHaveProperty('requestedLimit');
       expect(data).not.toHaveProperty('effectiveLimit');
       expect(data).not.toHaveProperty('notice');
-      expect(listCalls()[0]!.searchParams.get('limit')).toBe('101');
+      expect(listCalls()[0]!.searchParams.get('limit')).toBe('500');
+    });
+
+    it.each([
+      ['0.12.1', 100],
+      ['at the cap', 499],
+    ])('continues a cursor carrying limit %s (%i) at that limit', async (_label, limit) => {
+      const all = history(1100);
+      http.route(stationRoute(), observationsRoute(all));
+      const cursor = encodeCursor({ offset: 0, limit, end: all[9] });
+
+      const { data } = successOf(await runToolContract(tool, { station_id: 'KSEA', cursor }));
+
+      expect(data.observations.map((o) => o.timestamp)).toEqual(all.slice(10, 10 + limit));
+      expect(listCalls()[0]!.searchParams.get('limit')).toBe(String(limit + 1));
+    });
+
+    it('counts the clamp under this tool’s name', async () => {
+      const recorded = recordCounters();
+      http.route(stationRoute(), observationsRoute(history(5)));
+
+      try {
+        successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 500 }));
+      } finally {
+        metrics.disable();
+      }
+
+      expect(recorded).toEqual([
+        {
+          name: 'nws.limit.clamped',
+          value: 1,
+          attributes: { 'mcp.tool.name': 'nws_get_observation_history' },
+        },
+      ]);
     });
 
     it.each([
@@ -648,6 +711,41 @@ describe('nws_get_observation_history', () => {
       expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
       expect(error.data?.reason).toBe('invalid_arguments');
       expect(http.calls).toHaveLength(0);
+    });
+
+    describe('with NWS_CLAMP_LIMITS=false', () => {
+      beforeEach(async () => {
+        // The tool parses the server config at import, so re-import it under the switch.
+        vi.resetModules();
+        vi.stubEnv('NWS_CLAMP_LIMITS', 'false');
+        const service = await import('@/services/nws/nws-service.js');
+        service.initNwsService();
+        ({ getObservationHistoryTool: tool } = await import(
+          '@/mcp-server/tools/definitions/get-observation-history.tool.js'
+        ));
+      });
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it('rejects a limit past the cap as invalid_arguments with no request', async () => {
+        const { error } = errorOf(await runToolContract(tool, { station_id: 'KSEA', limit: 500 }));
+
+        expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+        expect(error.data?.reason).toBe('invalid_arguments');
+        expect(http.calls).toHaveLength(0);
+      });
+
+      it('serves a limit of 499 with no clamp fields', async () => {
+        http.route(stationRoute(), observationsRoute(history(30)));
+
+        const { data } = successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 499 }));
+
+        expect(data.observations).toHaveLength(30);
+        expect(data).not.toHaveProperty('requestedLimit');
+        expect(listCalls()[0]!.searchParams.get('limit')).toBe('500');
+      });
     });
   });
 
@@ -724,15 +822,16 @@ describe('nws_get_observation_history', () => {
         seaLevelPressurePa: 101320,
         visibilityM: 16093,
         cloudLayers: [{ amount: 'BKN', baseM: 1524 }],
+        rawMessage: 'KSEA 031153Z 20010KT 10SM BKN050 14/08 A2992 RMK AO2 SLP132 T01440083',
       });
 
       const rows = text.split('\n').filter((line) => /^\| [A-Z][a-z]{2}, /.test(line));
       expect(rows).toHaveLength(2);
       expect(rows[0]).toBe(
-        `| ${formatTimestamp(newest!, 'America/Los_Angeles')} | Mostly Cloudy | 58°F (14.4°C) | 47°F (8.3°C) | 65% | 200° 12 mph (19 km/h), gusts 25 mph (41 km/h) | 30.03 inHg (1017 hPa, 101693 Pa) | 1013.2 hPa (29.92 inHg, 101320 Pa) | 10 mi (16.1 km, 16093 m) | — | — | — | BKN at 1524m (5000 ft) |`,
+        `| ${formatTimestamp(newest!, 'America/Los_Angeles')} | Mostly Cloudy | 58°F (14.4°C) | 47°F (8.3°C) | 65% | 200° 12 mph (19 km/h), gusts 25 mph (41 km/h) | 30.03 inHg (1017 hPa, 101693 Pa) | 1013.2 hPa (29.92 inHg, 101320 Pa) | 10 mi (16.1 km, 16093 m) | — | — | — | BKN at 1524m (5000 ft) | \`KSEA 031153Z 20010KT 10SM BKN050 14/08 A2992 RMK AO2 SLP132 T01440083\` |`,
       );
       expect(text).toContain(
-        '| Time | Conditions | Temperature | Dewpoint | Humidity | Wind | Altimeter | Sea-Level Pressure | Visibility | Heat Index | Wind Chill | Precipitation | Clouds |',
+        '| Time | Conditions | Temperature | Dewpoint | Humidity | Wind | Altimeter | Sea-Level Pressure | Visibility | Heat Index | Wind Chill | Precipitation | Clouds | Raw Report |',
       );
       expect(text).toContain(
         '## Observation History — Seattle, Seattle-Tacoma International Airport (KSEA)',
@@ -885,9 +984,11 @@ describe('nws_get_observation_history', () => {
         precipitationLast3HoursMm: null,
         precipitationLast6HoursMm: null,
         cloudLayers: [],
+        rawMessage: '',
       });
-      expect(text).toContain(
-        `| ${formatTimestamp(ts!, 'America/Los_Angeles')} | — | — | — | — | — | — | — | — | — | — | — | — |`,
+      // A whole line, so a row with a cell more or fewer cannot match as a prefix.
+      expect(text.split('\n')).toContain(
+        `| ${formatTimestamp(ts!, 'America/Los_Angeles')} | — | — | — | — | — | — | — | — | — | — | — | — | — |`,
       );
     });
 
@@ -1019,6 +1120,56 @@ describe('nws_get_observation_history', () => {
       // No zone to convert into, so the time renders at its own offset.
       expect(formatTimestamp(ts!, null)).toMatch(/12:00 PM UTC\+00:00$/);
       expect(text).toContain(`| ${formatTimestamp(ts!, null)} |`);
+    });
+
+    it('returns each raw report verbatim and renders it as one code-span cell, keeping every row at 14 cells (issue #83)', async () => {
+      // TJSJ 2026-11-28T00:56Z, then reports built to break out of a cell: a backtick
+      // run, pipes (the cell separator) with one already backslashed, HTML and
+      // emphasis, a line break before a heading. Then an empty report and an absent key.
+      const reports = [
+        'TJSJ 280056Z 13003KT 10SM FEW027 27/24 A3003 RMK AO2 SLP168 P0013 T02670244 $',
+        'A ``B`` C',
+        'a|b \\| c',
+        '<b>x</b> *x*',
+        'KSEA 1\n# x',
+        '',
+      ];
+      const timestamps = history(reports.length + 1);
+      const { rawMessage: _raw, ...absent } = observationFeature(timestamps.at(-1)!).properties;
+      http.route(stationRoute(), {
+        match: (request: Request) => new URL(request.url).pathname === LIST_PATH,
+        respond: () =>
+          json({
+            features: [
+              ...reports.map((rawMessage, i) => observationFeature(timestamps[i]!, { rawMessage })),
+              { properties: absent },
+            ],
+          }),
+      });
+
+      const { data, text } = successOf(
+        await runToolContract(tool, { station_id: 'KSEA', limit: 10 }),
+      );
+
+      expect(data.observations.map((o) => o.rawMessage)).toEqual([...reports, '']);
+      const rows = text.split('\n').filter((line) => /^\| [A-Z][a-z]{2}, /.test(line));
+      expect(rows).toHaveLength(7);
+      /** A row's cells as a GFM table splits them: at each `|` no backslash precedes. */
+      const cells = (row: string) =>
+        row
+          .slice(1, -1)
+          .split(/(?<!\\)\|/)
+          .map((cell) => cell.trim());
+      expect(rows.map((row) => cells(row).length)).toEqual(Array(7).fill(14));
+      expect(rows.map((row) => cells(row).at(-1))).toEqual([
+        '`TJSJ 280056Z 13003KT 10SM FEW027 27/24 A3003 RMK AO2 SLP168 P0013 T02670244 $`',
+        '```A ``B`` C```',
+        '`a\\|b \\\\| c`',
+        '`<b>x</b> *x*`',
+        '`KSEA 1 # x`',
+        '—',
+        '—',
+      ]);
     });
   });
 });

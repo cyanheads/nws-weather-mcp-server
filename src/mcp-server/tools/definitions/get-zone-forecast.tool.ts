@@ -1,13 +1,15 @@
 /**
  * @fileoverview Tool: nws_get_zone_forecast — fetches the text forecast for an NWS forecast zone,
- * correcting the 12-hour misread NWS makes in its `updated` time.
+ * correcting the 12-hour misread NWS makes in its `updated` time and noting when the
+ * product it comes from has expired.
  * @module mcp-server/tools/definitions/get-zone-forecast
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { getNwsService } from '@/services/nws/nws-service.js';
+import { getNwsService, type ZoneSourceCheck } from '@/services/nws/nws-service.js';
+import { composeNotice } from '../page-limit.js';
 
 /**
  * Forecast-zone shape advertised as a JSON Schema `pattern` (issue #54): a 2-letter
@@ -68,12 +70,61 @@ function moveTwelveHours(
   };
 }
 
+/** An instant in UTC to the minute, the precision of a UGC expiry token and a WMO heading. */
+function utcMinute(ms: number): string {
+  return `${new Date(ms).toISOString().slice(0, 16)}Z`;
+}
+
+/**
+ * The notice the source check owes, or none when the zone's segment of the newest product
+ * is in effect. A verdict needs that product issued no earlier than `updated` as corrected
+ * (the correction lives here, so the comparison does too): an older product is not the one
+ * this forecast comes from, and its expiry says nothing about the forecast. A newer one's
+ * does, since the newest product on file supersedes the forecast's own.
+ */
+function sourceNotice(
+  check: ZoneSourceCheck,
+  zoneId: string,
+  updated: string,
+  now: number,
+): string | undefined {
+  const unchecked = (why: string) =>
+    `Could not check whether the product this forecast comes from has expired: ${why}.`;
+  switch (check.status) {
+    case 'record_unread':
+      return unchecked('NWS did not return the zone record');
+    case 'unlocated':
+      return unchecked('the zone record names no ZFP or CWF location to read');
+    case 'product_unread':
+      return unchecked(
+        `NWS did not return the newest ${check.productType} on file for ${check.location}`,
+      );
+    case 'read': {
+      const updatedAt = Date.parse(updated);
+      if (Number.isNaN(updatedAt)) return unchecked(`updated (${updated}) is not a readable time`);
+      const issuedAt = Date.parse(check.issuanceTime);
+      const newest = `newest ${check.productType} on file for ${check.location}, issued ${utcMinute(issuedAt)}`;
+      if (issuedAt < updatedAt) {
+        return unchecked(`the ${newest}, predates this forecast's updated time ${updated}`);
+      }
+      if (check.expiresAt === undefined) {
+        return unchecked(`the ${newest}, carries no expiry time for ${zoneId}`);
+      }
+      if (check.expiresAt > now) return;
+      return `The ${newest}, expired for ${zoneId} at ${utcMinute(check.expiresAt)}; this forecast's first periods may already have elapsed.`;
+    }
+    default:
+      return check satisfies never;
+  }
+}
+
 export const getZoneForecastTool = tool('nws_get_zone_forecast', {
   description:
-    'Get the text forecast for an NWS forecast zone. Returns named forecast periods (e.g., "Today", "Tonight", "Monday") with detailed narrative text — the human-readable, zone-level forecast written by local forecasters. Completes the alert-to-forecast chain: nws_search_alerts returns each affected zone in "affectedZones" as a code plus a type, and nws_find_stations returns codes in the "forecastZone" column. Only affectedZones entries with type "forecast" work here; entries typed "county" have no text forecast upstream and will not resolve. An entry typed "fire" has its forecast in a segment of the office\'s Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the alert\'s "office" field, product_type "FWF", and sections set to the zone code; a fire zone code that is also a public zone code (e.g., "NDZ040") returns that public zone\'s forecast here, not the fire weather forecast. Marine zones vary by family: coastal zones on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ, e.g., "PZZ251") usually serve a text forecast of wind and seas, while Great Lakes, most Alaska, Guam, American Samoa, and offshore zones (e.g., "GMZ056") have none. Zone codes follow the pattern XXZ### (e.g., "WAZ315" for the City of Seattle).',
+    'Get the text forecast for an NWS forecast zone. Returns named forecast periods (e.g., "Today", "Tonight", "Monday") with detailed narrative text — the human-readable, zone-level forecast written by local forecasters. Completes the alert-to-forecast chain: nws_search_alerts returns each affected zone in "affectedZones" as a code plus a type, and nws_find_stations returns codes in the "forecastZone" column. Only affectedZones entries with type "forecast" work here; entries typed "county" have no text forecast upstream and will not resolve. An entry typed "fire" has its forecast in a segment of the office\'s Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the alert\'s "office" field, product_type "FWF", and sections set to the zone code; a fire zone code that is also a public zone code (e.g., "NDZ040") returns that public zone\'s forecast here, not the fire weather forecast. Marine zones vary by family: coastal zones on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ, e.g., "PZZ251") usually serve a text forecast of wind and seas here, while Great Lakes, most Alaska, Guam, American Samoa, and offshore zones (e.g., "GMZ056") have no zone forecast: their text forecast is usually a segment of a marine product (CWF, NSH, GLF, or OFF), and the error names the nws_get_office_discussion call that returns it. Zone codes follow the pattern XXZ### (e.g., "WAZ315" for the City of Seattle). Each forecast is checked against the newest ZFP (CWF for a coastal zone) on file for the zone\'s office: when that product has expired for the zone, a notice names it and its expiry time, since the first periods may already have elapsed, and when the check cannot answer, a notice says why.',
   annotations: { readOnlyHint: true },
-  // Every reason below is raised by the NWS service layer carrying only the
-  // reason, not by a `ctx.fail` in this handler; the framework fills the hint.
+  // Every reason below is raised by the NWS service layer, not by a `ctx.fail` in
+  // this handler; the framework fills the contract hint unless the throw names its
+  // own (a point inside the zone, or the marine product that carries the zone).
   // An unknown or marine zone is a modeled outcome and logs at notice.
   errors: [
     {
@@ -100,9 +151,9 @@ export const getZoneForecastTool = tool('nws_get_zone_forecast', {
     {
       reason: 'marine_forecast_unsupported',
       code: JsonRpcErrorCode.NotFound,
-      when: 'Zone is a marine forecast zone NWS publishes no text forecast for (availability varies by zone family)',
+      when: 'Zone is a marine forecast zone NWS serves no zone forecast for; its text forecast is usually a segment of a marine product (CWF, NSH, GLF, or OFF)',
       recovery:
-        'Use nws_search_alerts with this zone code for marine hazards, or nws_get_forecast with coordinates on nearby land for a land forecast. Coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually have a text forecast; Great Lakes, most Alaska, Guam, American Samoa, and offshore zones have none.',
+        'Call nws_get_office_discussion with sections set to this zone code: product_type "CWF" with the coastal office\'s code for coastal waters, "NSH" with the office\'s code or "GLF" with the lake code for the Great Lakes, or "OFF" with a marine center code for offshore waters; a no_products error lists the codes each type is filed under. For marine hazards, use nws_search_alerts with this zone code.',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -150,7 +201,7 @@ export const getZoneForecastTool = tool('nws_get_zone_forecast', {
       .string()
       .optional()
       .describe(
-        'Set when updated differs from the value NWS sent (12 hours off, which it names), or when NWS sent a time later than the response that is returned as sent and cannot be trusted.',
+        "Set when updated differs from the value NWS sent (12 hours off, which it names); when NWS sent a time later than the response, returned as sent and not to be trusted; when the newest ZFP (CWF for a coastal zone) on file for the zone's office has expired for this zone, which it names with the product's issuance and expiry times, so the first periods may already have elapsed; or when that expiry could not be checked, with the reason. Several conditions are joined into one notice. With no notice, updated is as NWS sent it and the zone's segment of the newest product is in effect.",
       ),
   },
 
@@ -162,9 +213,15 @@ export const getZoneForecastTool = tool('nws_get_zone_forecast', {
   async handler(input, ctx) {
     const zoneId = input.zone_id.toUpperCase();
     const result = await getNwsService().getZoneForecast(zoneId, ctx);
-    const { updated, notice } = readUpdated(result.updated, Date.now());
+    const now = Date.now();
+    const { updated, notice: updatedNotice } = readUpdated(result.updated, now);
 
     ctx.enrich({ periodCount: result.periods.length });
+    // One call: `ctx.enrich.notice` is last-wins.
+    const notice = composeNotice(
+      updatedNotice,
+      sourceNotice(result.sourceCheck, result.zoneId, updated, now),
+    );
     if (notice) ctx.enrich.notice(notice);
 
     return {

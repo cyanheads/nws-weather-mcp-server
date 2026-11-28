@@ -66,6 +66,231 @@ export const forecastResponse = {
   },
 };
 
+/**
+ * `/points/46.8529,-121.7604` (Mount Rainier summit) as NWS answered it on 2026-11-27:
+ * the nearest named place is Ashford, WA, 19,919 m from the point on a bearing of 60°
+ * from Ashford.
+ */
+export const rainierPointsResponse = {
+  properties: {
+    gridId: 'SEW',
+    gridX: 136,
+    gridY: 29,
+    forecast: 'https://api.weather.gov/gridpoints/SEW/136,29/forecast',
+    forecastHourly: 'https://api.weather.gov/gridpoints/SEW/136,29/forecast/hourly',
+    forecastGridData: 'https://api.weather.gov/gridpoints/SEW/136,29',
+    observationStations: 'https://api.weather.gov/gridpoints/SEW/136,29/stations',
+    relativeLocation: {
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [-122.015472, 46.754853] },
+      properties: {
+        city: 'Ashford',
+        state: 'WA',
+        distance: { unitCode: 'wmoUnit:m', value: 19918.973839194 },
+        bearing: { unitCode: 'wmoUnit:degree_(angle)', value: 60 },
+      },
+    },
+    timeZone: 'America/Los_Angeles',
+    forecastZone: 'https://api.weather.gov/zones/forecast/WAZ304',
+    county: 'https://api.weather.gov/zones/county/WAC053',
+  },
+};
+
+/**
+ * The Rainier grid's 7-day forecast (`/gridpoints/SEW/136,29/forecast`), captured
+ * 2026-11-27T23:51Z, trimmed to its first four periods.
+ */
+export const rainierDailyForecastResponse = {
+  properties: {
+    generatedAt: '2026-11-27T23:51:00+00:00',
+    updateTime: '2026-11-27T23:05:58+00:00',
+    elevation: { unitCode: 'wmoUnit:m', value: 3889.8576 },
+    periods: [
+      {
+        number: 1,
+        name: 'This Afternoon',
+        startTime: '2026-11-27T15:00:00-08:00',
+        endTime: '2026-11-27T18:00:00-08:00',
+        isDaytime: true,
+        temperature: 12,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 81 },
+        windSpeed: '6 mph',
+        windDirection: 'WNW',
+        shortForecast: 'Snow',
+        detailedForecast:
+          'Snow. Mostly cloudy. High near 12, with temperatures falling to around 7 in the afternoon. Wind chill values as low as -3. West northwest wind around 6 mph. Chance of precipitation is 80%. New snow accumulation of 3 to 7 inches possible.',
+      },
+      {
+        number: 2,
+        name: 'Tonight',
+        startTime: '2026-11-27T18:00:00-08:00',
+        endTime: '2026-11-28T06:00:00-08:00',
+        isDaytime: false,
+        temperature: 0,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 33 },
+        windSpeed: '8 to 15 mph',
+        windDirection: 'NW',
+        shortForecast: 'Chance Light Snow then Partly Cloudy',
+        detailedForecast:
+          'A chance of snow before 7pm. Partly cloudy, with a low around 0. Wind chill values as low as -18. Northwest wind 8 to 15 mph. Chance of precipitation is 30%. New snow accumulation of less than half an inch possible.',
+      },
+      {
+        number: 3,
+        name: 'Saturday',
+        startTime: '2026-11-28T06:00:00-08:00',
+        endTime: '2026-11-28T18:00:00-08:00',
+        isDaytime: true,
+        temperature: 15,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 1 },
+        windSpeed: '5 to 16 mph',
+        windDirection: 'W',
+        shortForecast: 'Partly Sunny',
+        detailedForecast:
+          'Partly sunny. High near 15, with temperatures falling to around 9 in the afternoon. Wind chill values as low as -19. West wind 5 to 16 mph, with gusts as high as 25 mph.',
+      },
+      {
+        number: 4,
+        name: 'Saturday Night',
+        startTime: '2026-11-28T18:00:00-08:00',
+        endTime: '2026-11-29T06:00:00-08:00',
+        isDaytime: false,
+        temperature: 7,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 41 },
+        windSpeed: '14 to 22 mph',
+        windDirection: 'SSE',
+        shortForecast: 'Chance Light Snow',
+        detailedForecast:
+          'A chance of snow after 10pm. Cloudy, with a low around 7. Wind chill values as low as -12. South southeast wind 14 to 22 mph, with gusts as high as 31 mph. Chance of precipitation is 40%. New snow accumulation of less than half an inch possible.',
+      },
+    ],
+  },
+};
+
+/**
+ * The Rainier grid's hourly forecast, captured 2026-11-28T01:37Z, trimmed to its first
+ * eight periods (01:00Z–09:00Z on 2026-11-28).
+ */
+export const rainierHourlyForecastResponse = {
+  properties: {
+    generatedAt: '2026-11-28T01:37:25+00:00',
+    updateTime: '2026-11-27T23:05:58+00:00',
+    elevation: { unitCode: 'wmoUnit:m', value: 3889.8576 },
+    periods: (
+      [
+        ['2026-11-27T17:00:00-08:00', 7, '6 mph', 'WNW', 'Light Snow Likely'],
+        ['2026-11-27T18:00:00-08:00', 7, '8 mph', 'WNW', 'Chance Light Snow'],
+        ['2026-11-27T19:00:00-08:00', 7, '9 mph', 'NW', 'Mostly Cloudy'],
+        ['2026-11-27T20:00:00-08:00', 6, '9 mph', 'NW', 'Partly Cloudy'],
+        ['2026-11-27T21:00:00-08:00', 6, '10 mph', 'NW', 'Partly Cloudy'],
+        ['2026-11-27T22:00:00-08:00', 5, '10 mph', 'NW', 'Partly Cloudy'],
+        ['2026-11-27T23:00:00-08:00', 4, '12 mph', 'NNW', 'Mostly Clear'],
+        ['2026-11-28T00:00:00-08:00', 3, '12 mph', 'NW', 'Mostly Clear'],
+      ] as const
+    ).map(([startTime, temperature, windSpeed, windDirection, shortForecast], index, all) => ({
+      number: index + 1,
+      name: '',
+      startTime,
+      endTime: all[index + 1]?.[0] ?? '2026-11-28T01:00:00-08:00',
+      isDaytime: false,
+      temperature,
+      temperatureUnit: 'F',
+      probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 0 },
+      dewpoint: { unitCode: 'wmoUnit:degC', value: -20 },
+      relativeHumidity: { unitCode: 'wmoUnit:percent', value: 68 },
+      windSpeed,
+      windDirection,
+      shortForecast,
+      detailedForecast: '',
+    })),
+  },
+};
+
+/**
+ * The Rainier grid (`/gridpoints/SEW/136,29`), captured 2026-11-27, trimmed to its
+ * windGust intervals starting before 2026-11-29T04:00Z and the first few intervals of
+ * each amount layer. Interval lengths vary (PT1H to PT5H) as NWS sends them.
+ */
+export const rainierGridResponse = {
+  properties: {
+    updateTime: '2026-11-27T23:05:58+00:00',
+    elevation: { unitCode: 'wmoUnit:m', value: 3889.8576 },
+    windGust: {
+      uom: 'wmoUnit:km_h-1',
+      values: [
+        { validTime: '2026-11-27T17:00:00+00:00/PT1H', value: 27.78 },
+        { validTime: '2026-11-27T18:00:00+00:00/PT1H', value: 18.52 },
+        { validTime: '2026-11-27T19:00:00+00:00/PT1H', value: 12.964 },
+        { validTime: '2026-11-27T20:00:00+00:00/PT1H', value: 11.112 },
+        { validTime: '2026-11-27T21:00:00+00:00/PT1H', value: 9.26 },
+        { validTime: '2026-11-27T22:00:00+00:00/PT1H', value: 11.112 },
+        { validTime: '2026-11-27T23:00:00+00:00/PT1H', value: 12.964 },
+        { validTime: '2026-11-28T00:00:00+00:00/PT1H', value: 14.816 },
+        { validTime: '2026-11-28T01:00:00+00:00/PT1H', value: 18.52 },
+        { validTime: '2026-11-28T02:00:00+00:00/PT1H', value: 20.372 },
+        { validTime: '2026-11-28T03:00:00+00:00/PT3H', value: 24.076 },
+        { validTime: '2026-11-28T06:00:00+00:00/PT1H', value: 27.78 },
+        { validTime: '2026-11-28T07:00:00+00:00/PT1H', value: 25.928 },
+        { validTime: '2026-11-28T08:00:00+00:00/PT5H', value: 27.78 },
+        { validTime: '2026-11-28T13:00:00+00:00/PT2H', value: 29.632 },
+        { validTime: '2026-11-28T15:00:00+00:00/PT1H', value: 31.484 },
+        { validTime: '2026-11-28T16:00:00+00:00/PT1H', value: 27.78 },
+        { validTime: '2026-11-28T17:00:00+00:00/PT1H', value: 24.076 },
+        { validTime: '2026-11-28T18:00:00+00:00/PT1H', value: 16.668 },
+        { validTime: '2026-11-28T19:00:00+00:00/PT1H', value: 14.816 },
+        { validTime: '2026-11-28T20:00:00+00:00/PT2H', value: 12.964 },
+        { validTime: '2026-11-28T22:00:00+00:00/PT1H', value: 14.816 },
+        { validTime: '2026-11-28T23:00:00+00:00/PT1H', value: 16.668 },
+        { validTime: '2026-11-29T00:00:00+00:00/PT3H', value: 40.744 },
+        { validTime: '2026-11-29T03:00:00+00:00/PT3H', value: 50.004 },
+      ],
+    },
+    quantitativePrecipitation: {
+      uom: 'wmoUnit:mm',
+      values: [
+        { validTime: '2026-11-27T17:00:00+00:00/PT1H', value: 0 },
+        { validTime: '2026-11-27T18:00:00+00:00/PT6H', value: 7.112 },
+        { validTime: '2026-11-28T00:00:00+00:00/PT6H', value: 0.254 },
+      ],
+    },
+    snowfallAmount: {
+      uom: 'wmoUnit:mm',
+      values: [
+        { validTime: '2026-11-27T17:00:00+00:00/PT1H', value: 2.54 },
+        { validTime: '2026-11-27T18:00:00+00:00/PT6H', value: 116.84 },
+      ],
+    },
+    iceAccumulation: {
+      uom: 'wmoUnit:mm',
+      values: [
+        { validTime: '2026-11-27T17:00:00+00:00/PT1H', value: 0 },
+        { validTime: '2026-11-27T18:00:00+00:00/PT6H', value: 0 },
+      ],
+    },
+  },
+};
+
+/**
+ * Seattle's `/points` with the `relativeLocation` distance and bearing NWS sends for a
+ * point inside the named place (captured 2026-11-27): both 0.
+ */
+export const seattleInsideCityPointsResponse = {
+  properties: {
+    ...pointsResponse.properties,
+    relativeLocation: {
+      properties: {
+        city: 'Seattle',
+        state: 'WA',
+        distance: { unitCode: 'wmoUnit:m', value: 0 },
+        bearing: { unitCode: 'wmoUnit:degree_(angle)', value: 0 },
+      },
+    },
+  },
+};
+
 /** Mock /alerts/active response — an original issuance with no prior references. */
 export const alertsResponse = {
   features: [
@@ -1332,7 +1557,10 @@ export const landOnlyAlertCountsResponse = {
 /** Mock /stations/{id}/observations/latest response */
 export const observationResponse = {
   properties: {
+    elevation: { value: 131, unitCode: 'wmoUnit:m' },
     timestamp: '2026-04-03T11:53:00+00:00',
+    // The hourly METAR the decoded values below come from.
+    rawMessage: 'KSEA 031153Z 20010KT 10SM BKN050 14/08 A2992 RMK AO2 SLP132 T01440083',
     textDescription: 'Mostly Cloudy',
     temperature: { value: 14.4, unitCode: 'wmoUnit:degC' },
     dewpoint: { value: 8.3, unitCode: 'wmoUnit:degC' },
@@ -1508,7 +1736,7 @@ export function nwsProblem(type: string, status: number, detail: string) {
 
 /**
  * 404 NWS returns for a marine gridpoint forecast and for an offshore marine zone's
- * forecast. A coastal zone with no text forecast answers a generic `NotFound` instead.
+ * forecast. A coastal zone with no zone forecast answers a generic `NotFound` instead.
  */
 export const marineForecastNotSupportedProblem = nwsProblem(
   'MarineForecastNotSupported',
@@ -1656,7 +1884,8 @@ export const nullGeometryZoneRecordResponse = {
  * `coastal` marks a nearshore marine zone; its `/forecast` answers 404 `NotFound`,
  * as every sampled Great Lakes, Guam, Samoa, and most Alaska coastal zones do,
  * while Atlantic, Gulf, Pacific, and Hawaii coastal zones (e.g. PZZ251) serve one.
- * The geometry's interior point is (42.9181, -87.799), in Lake Michigan.
+ * The geometry's interior point is (42.9181, -87.799), in Lake Michigan. It carries
+ * no `gridIdentifier`, so nothing routes it to the marine product its text is in.
  */
 export const coastalZoneRecordResponse = {
   type: 'Feature',
@@ -1850,6 +2079,39 @@ export const offshoreZoneRecordResponse = {
   },
 };
 
+/**
+ * PKZ750's zone record properties, captured 2026-11-28 (geometry omitted): an Alaska
+ * coastal zone whose `/forecast` answers 404 `NotFound`. Its text forecast is a segment
+ * of the CWF filed under its `gridIdentifier` (`ALU`); the deprecated `cwa` names `AFC`.
+ */
+export const alaskaCoastalZoneRecordResponse = {
+  properties: {
+    id: 'PKZ750',
+    type: 'coastal',
+    name: 'Sitkinak to Castle Cape out to 15 NM',
+    state: null,
+    gridIdentifier: 'ALU',
+    cwa: ['AFC'],
+    forecastOffices: ['https://api.weather.gov/offices/ALU'],
+  },
+};
+
+/**
+ * GMZ040's zone record properties, captured 2026-11-28 (geometry omitted). Its
+ * `gridIdentifier` (`NH2`) names the issuing center, not an OFF location (`NT4`).
+ */
+export const gulfOffshoreZoneRecordResponse = {
+  properties: {
+    id: 'GMZ040',
+    type: 'offshore',
+    name: 'NW Gulf of America including Stetson Bank',
+    state: null,
+    gridIdentifier: 'NH2',
+    cwa: ['NH2'],
+    forecastOffices: ['https://api.weather.gov/offices/NH2'],
+  },
+};
+
 /** PZZ251's `/forecast`, captured 2026-10-16 (first two of ten periods): a coastal zone that serves one. */
 export const coastalZoneForecastResponse = {
   properties: {
@@ -1957,6 +2219,115 @@ export const noonHourZoneForecastResponse = {
         name: 'Tonight',
         detailedForecast:
           'Mostly cloudy. A slight chance of rain after midnight. Lows in the mid 40s. Southeast winds around 5 mph. Chance of rain 20 percent.',
+      },
+    ],
+  },
+};
+
+/**
+ * A `getZoneForecast` source check that owes no notice for any `updated` before 2099: the
+ * newest product postdates it, and its segment for the zone has not expired.
+ */
+export const zoneSourceInEffect = {
+  status: 'read',
+  productType: 'ZFP',
+  location: 'SEW',
+  issuanceTime: '2099-01-01T00:00:00+00:00',
+  expiresAt: Date.UTC(2099, 0, 2),
+} as const;
+
+/**
+ * A `/zones/forecast?id={id}&include_geometry=false` answer: the zone's record as a
+ * one-feature collection with no geometry, `properties` merged over the shape NWS sends.
+ */
+export function zoneRecordList(properties: Record<string, unknown>) {
+  return {
+    type: 'FeatureCollection',
+    features: [
+      {
+        id: `https://api.weather.gov/zones/forecast/${String(properties.id)}`,
+        type: 'Feature',
+        geometry: null,
+        properties: { '@type': 'wx:Zone', ...properties },
+      },
+    ],
+  };
+}
+
+/** CAZ121's record list entry, captured 2026-11-28T02:12Z (observation stations omitted). */
+export const caz121ZoneRecordList = zoneRecordList({
+  id: 'CAZ121',
+  type: 'public',
+  name: 'Western Shasta County Mountains Above 3000 ft',
+  state: 'CA',
+  forecastOffice: 'https://api.weather.gov/offices/STO',
+  gridIdentifier: 'STO',
+  awipsLocationIdentifier: 'STO',
+  cwa: ['STO'],
+  forecastOffices: ['https://api.weather.gov/offices/STO'],
+});
+
+/**
+ * PZZ135's record, captured 2026-11-28T01:41Z: a `coastal` zone whose `gridIdentifier`
+ * SEW files the CWF its zone forecast comes from.
+ */
+export const pzz135ZoneRecordList = zoneRecordList({
+  id: 'PZZ135',
+  type: 'coastal',
+  name: 'Puget Sound and Hood Canal',
+  state: null,
+  forecastOffice: 'https://api.weather.gov/offices/SEW',
+  gridIdentifier: 'SEW',
+  awipsLocationIdentifier: 'SEW',
+  cwa: ['SEW'],
+  forecastOffices: ['https://api.weather.gov/offices/SEW'],
+});
+
+/**
+ * CAZ121's `/forecast`, captured 2026-11-28T01:46Z (first two of twelve periods). It comes
+ * from STO's ZFP issued 21:02Z (header "101 PM PST Fri Nov 27 2026"), whose `CAZ121-280000-`
+ * segment expired at 00:00Z: products/sto-zfp.json.
+ */
+export const caz121ZoneForecastResponse = {
+  properties: {
+    zone: 'https://api.weather.gov/zones/forecast/CAZ121',
+    updated: '2026-11-27T13:01:00-08:00',
+    periods: [
+      {
+        number: 1,
+        name: 'Today',
+        detailedForecast: 'Mostly cloudy. Highs 51 to 61. Northwest winds up to 10 mph.',
+      },
+      {
+        number: 2,
+        name: 'Tonight',
+        detailedForecast: 'Mostly cloudy. Lows 40 to 50. Light winds.',
+      },
+    ],
+  },
+};
+
+/**
+ * PZZ135's `/forecast`, captured 2026-11-28T01:52Z (first two of eleven periods), from
+ * SEW's CWF issued 22:30Z, whose `PZZ135-281130-` segment expires at 11:30Z:
+ * products/sew-cwf.json.
+ */
+export const pzz135ZoneForecastResponse = {
+  properties: {
+    zone: 'https://api.weather.gov/zones/forecast/PZZ135',
+    updated: '2026-11-27T14:30:00-08:00',
+    periods: [
+      {
+        number: 1,
+        name: 'Tonight',
+        detailedForecast:
+          'Light and variable winds, becoming N around 5 kt late. Waves around 2 ft or less. Patchy fog late this evening and overnight.',
+      },
+      {
+        number: 2,
+        name: 'Sat',
+        detailedForecast:
+          'NE wind around 5 kt, backing to N in the afternoon. Waves around 2 ft or less. Patchy dense fog in the morning.',
       },
     ],
   },

@@ -12,9 +12,18 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
+import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ForecastResult } from '@/services/nws/nws-service.js';
-import { pointsResponse } from '../fixtures/nws-responses.js';
+import {
+  pointsResponse,
+  rainierDailyForecastResponse,
+  rainierGridResponse,
+  rainierHourlyForecastResponse,
+  rainierPointsResponse,
+  seattleInsideCityPointsResponse,
+} from '../fixtures/nws-responses.js';
+import { recordCounters } from '../helpers/counter-recorder.js';
 
 const mockGetForecast = vi.fn<() => Promise<ForecastResult>>();
 
@@ -32,6 +41,9 @@ const forecastResult: ForecastResult = {
     timeZone: 'America/Los_Angeles',
     forecastZone: 'WAZ558',
     county: 'WAC033',
+    distanceFromCityKm: null,
+    bearingFromCity: null,
+    gridElevationM: null,
   },
   forecast: {
     generatedAt: '2026-04-03T12:00:00Z',
@@ -114,7 +126,77 @@ describe('opt-in native amounts', () => {
     expect(text).toContain('2026-04-03T00:00:00Z/P1D');
     expect(text).toContain('snowfallAmount');
     expect(text).toContain('null');
-    expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), true);
+    expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), {
+      amounts: true,
+      gusts: false,
+    });
+  });
+});
+
+describe('opt-in wind gusts', () => {
+  beforeEach(() => mockGetForecast.mockReset());
+
+  it('asks the service for the gust layer alone when only include_gusts is set', async () => {
+    mockGetForecast.mockResolvedValueOnce(forecastResult);
+    await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_gusts: true,
+    });
+    expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), {
+      amounts: false,
+      gusts: true,
+    });
+  });
+
+  it('passes a period gust and a null gust through to both surfaces', async () => {
+    const [today] = forecastResult.forecast.periods;
+    mockGetForecast.mockResolvedValueOnce({
+      ...forecastResult,
+      forecast: {
+        ...forecastResult.forecast,
+        periods: [
+          { ...today!, windGustKmh: 41 },
+          { ...today!, number: 2, name: 'Tonight', windGustKmh: null },
+        ],
+      },
+    });
+    const result = await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_gusts: true,
+    });
+    const periods = (result.structuredContent as { periods: { windGustKmh?: number | null }[] })
+      .periods;
+    expect(periods.map((p) => p.windGustKmh)).toEqual([41, null]);
+    const text = contentText(result);
+    expect(text).toContain('**Wind:** 10 mph NW, gusts 25 mph (41 km/h) | **Precip:** 10%');
+    expect(text.match(/gusts/g)).toHaveLength(1);
+  });
+
+  it('renders a 0 km/h period gust on both surfaces, apart from a null one', async () => {
+    const [today] = forecastResult.forecast.periods;
+    mockGetForecast.mockResolvedValueOnce({
+      ...forecastResult,
+      forecast: { ...forecastResult.forecast, periods: [{ ...today!, windGustKmh: 0 }] },
+    });
+    const result = await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_gusts: true,
+    });
+    const periods = (result.structuredContent as { periods: { windGustKmh?: number | null }[] })
+      .periods;
+    expect(periods.map((p) => p.windGustKmh)).toEqual([0]);
+    expect(contentText(result)).toContain('**Wind:** 10 mph NW, gusts 0 mph (0 km/h) |');
+  });
+
+  it('describes include_gusts and windGustKmh as a per-call, per-period peak', () => {
+    const gusts = getForecastTool.input.shape.include_gusts;
+    expect(gusts.parse(undefined)).toBe(false);
+    expect(gusts.description).toMatch(/one grid request/i);
+    const period = getForecastTool.output.shape.periods.element.shape;
+    expect(period.windGustKmh.description).toMatch(/highest/i);
   });
 });
 
@@ -363,6 +445,7 @@ describe('nws_get_forecast', () => {
     });
     expect(input.latitude).toBe(47.6062);
     expect(input.hourly).toBe(false);
+    expect(input.limit).toBe(48);
   });
 
   it('returns forecast periods', async () => {
@@ -425,8 +508,8 @@ describe('nws_get_forecast', () => {
     });
   });
 
-  describe('period cap (regression: issue #23)', () => {
-    it('caps hourly periods at 48 in the handler so structuredContent matches format()', async () => {
+  describe('period window (regression: issue #23)', () => {
+    it('windows hourly periods to the default 48-period page in the handler so structuredContent matches format()', async () => {
       const hourlyResult: ForecastResult = {
         ...forecastResult,
         forecast: {
@@ -450,7 +533,7 @@ describe('nws_get_forecast', () => {
       });
       const result = await getForecastTool.handler(input, ctx);
 
-      // The handler's returned periods populate structuredContent — capped at 48.
+      // The handler's returned periods populate structuredContent — the default page of 48.
       expect(result.periods).toHaveLength(48);
       expect(result.periods[47]!.shortForecast).toBe('Hour 48 conditions');
 
@@ -464,14 +547,14 @@ describe('nws_get_forecast', () => {
       // The 108 periods past the window are reachable, not merely disclosed.
       expect(enrichment.nextCursor).toEqual(expect.any(String));
 
-      // format() consumes the same capped result — both surfaces share one projection.
+      // format() consumes the same windowed result — both surfaces share one projection.
       const blocks = getForecastTool.format!(result);
       const text = (blocks[0] as { type: 'text'; text: string }).text;
       expect(text).toContain('Hour 48 conditions');
       expect(text).not.toContain('Hour 49 conditions');
     });
 
-    it('does not cap or notice when upstream returns 48 or fewer periods', async () => {
+    it('does not window or notice when upstream returns 48 or fewer periods', async () => {
       const smallResult: ForecastResult = {
         ...forecastResult,
         forecast: {
@@ -587,17 +670,17 @@ describe('nws_get_forecast', () => {
       expect(enrichment.notice).toContain('past the end');
     });
 
-    it('clamps an oversized cursor page size to the 48-period bound (contract: issue #23)', async () => {
+    it('holds an oversized cursor page size to the 156-period cap (contracts: issues #23, #88)', async () => {
       // The cursor is opaque but forgeable. A larger encoded limit must not widen
-      // the projection structuredContent and format() share.
-      mockGetForecast.mockResolvedValue(hourlyForecast(156));
+      // the projection structuredContent and format() share past the cap.
+      mockGetForecast.mockResolvedValue(hourlyForecast(200));
 
       const { result, enrichment } = await page(encodeCursor({ offset: 0, limit: 1000 }));
 
-      expect(result.periods).toHaveLength(48);
-      expect(enrichment.shown).toBe(48);
+      expect(result.periods).toHaveLength(156);
+      expect(enrichment.shown).toBe(156);
       expect(getForecastTool.format!(result)[0]).toMatchObject({
-        text: expect.not.stringContaining('Hour 49 conditions'),
+        text: expect.not.stringContaining('Hour 157 conditions'),
       });
     });
 
@@ -854,6 +937,201 @@ describe('nws_get_forecast', () => {
     });
   });
 
+  describe('limit (issue #88)', () => {
+    const CLAMP = 'Requested limit 157 exceeds the per-page cap of 156; this page holds up to 156.';
+
+    type Page = {
+      data: {
+        periods: { shortForecast: string }[];
+        shown: number;
+        totalCount: number;
+        nextCursor?: string;
+        notice?: string;
+        requestedLimit?: number;
+        effectiveLimit?: number;
+      };
+      text: string;
+    };
+
+    async function call(result: ForecastResult, args: Record<string, unknown>): Promise<Page> {
+      mockGetForecast.mockResolvedValue(result);
+      const run = await runToolContract(getForecastTool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+        ...args,
+      });
+      return { data: run.structuredContent as Page['data'], text: contentText(run) };
+    }
+
+    it('returns all 156 hourly periods at limit 156, with no cursor and no clamp fields', async () => {
+      const { data, text } = await call(hourlyForecast(156), { hourly: true, limit: 156 });
+
+      expect(data.periods).toHaveLength(156);
+      expect(data).toMatchObject({ shown: 156, totalCount: 156 });
+      for (const key of ['nextCursor', 'notice', 'requestedLimit', 'effectiveLimit'])
+        expect(data).not.toHaveProperty(key);
+      expect(text).toContain('Hour 156 conditions');
+      expect(text).not.toContain('**Requested Limit:**');
+    });
+
+    it('serves limit 157 as 156 and discloses the clamp on both surfaces', async () => {
+      const { data, text } = await call(hourlyForecast(156), { hourly: true, limit: 157 });
+
+      expect(data.periods).toHaveLength(156);
+      expect(data).toMatchObject({ requestedLimit: 157, effectiveLimit: 156 });
+      expect(data).not.toHaveProperty('nextCursor');
+      expect(data.notice).toBe(CLAMP);
+      expect(text).toContain(CLAMP);
+      expect(text).toContain('**Requested Limit:** 157');
+      expect(text).toContain('**Applied Limit:** 156');
+    });
+
+    it('opens one notice with the clamp, then the stale and paging sentences, when all three fire', async () => {
+      vi.setSystemTime(new Date(Date.parse(forecastResult.forecast.updateTime!) + 30 * 3_600_000));
+
+      const { data, text } = await call(hourlyForecast(200), { hourly: true, limit: 157 });
+
+      const notice = `${CLAMP} Forecast data was last updated 30h ago — NWS may have stopped updating this grid, so these periods may be out of date. Returning the first 156 of 200 forecast periods to bound response size. Pass nextCursor back as cursor for the next window. Periods are contiguous within one response; NWS reissues forecasts through the day, so a later call can window a regenerated array.`;
+      expect(data.notice).toBe(notice);
+      expect(text).toContain(notice);
+    });
+
+    it('carries a limit within the cap in the cursor, over a limit sent with it, disclosing nothing', async () => {
+      const first = await call(hourlyForecast(156), { hourly: true, limit: 20 });
+
+      expect(first.data.periods).toHaveLength(20);
+      expect(decodeCursor(first.data.nextCursor!, createMockContext())).toEqual({
+        offset: 20,
+        limit: 20,
+        hourly: true,
+      });
+
+      const second = await call(hourlyForecast(156), { cursor: first.data.nextCursor, limit: 157 });
+
+      expect(second.data.periods.map((p) => p.shortForecast)).toEqual(
+        Array.from({ length: 20 }, (_, index) => `Hour ${index + 21} conditions`),
+      );
+      expect(second.data).not.toHaveProperty('requestedLimit');
+      expect(second.data).not.toHaveProperty('effectiveLimit');
+    });
+
+    it('holds a cursor carrying limit 200 to 156', async () => {
+      const { data } = await call(hourlyForecast(400), {
+        cursor: encodeCursor({ offset: 0, limit: 200, hourly: true }),
+      });
+
+      expect(data.periods).toHaveLength(156);
+      expect(decodeCursor(data.nextCursor!, createMockContext())).toEqual({
+        offset: 156,
+        limit: 156,
+        hourly: true,
+      });
+    });
+
+    it('continues a 0.12.1 cursor at the 48 periods it carries', async () => {
+      const { data } = await call(hourlyForecast(156), {
+        cursor: encodeCursor({ offset: 48, limit: 48, hourly: true }),
+      });
+
+      expect(data.periods.map((p) => p.shortForecast)).toEqual(
+        Array.from({ length: 48 }, (_, index) => `Hour ${index + 49} conditions`),
+      );
+      expect(decodeCursor(data.nextCursor!, createMockContext())).toEqual({
+        offset: 96,
+        limit: 48,
+        hourly: true,
+      });
+    });
+
+    it('returns every 7-day period at the default limit', async () => {
+      const { data } = await call(hourlyForecast(14), {});
+
+      expect(data.periods).toHaveLength(14);
+      expect(data).not.toHaveProperty('nextCursor');
+    });
+
+    it.each([
+      ['zero', 0],
+      ['fractional', 2.5],
+      ['past the safe-integer range', 2 ** 53],
+    ])('rejects a limit %s as invalid_arguments', async (_label, limit) => {
+      const run = await runToolContract(getForecastTool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+        limit,
+      });
+
+      expect(run.isError).toBe(true);
+      expect(run.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+      });
+      expect(mockGetForecast).not.toHaveBeenCalled();
+    });
+
+    it('counts the clamp under this tool’s name', async () => {
+      const recorded = recordCounters();
+
+      try {
+        await call(hourlyForecast(10), { hourly: true, limit: 157 });
+      } finally {
+        metrics.disable();
+      }
+
+      expect(recorded).toEqual([
+        {
+          name: 'nws.limit.clamped',
+          value: 1,
+          attributes: { 'mcp.tool.name': 'nws_get_forecast' },
+        },
+      ]);
+    });
+
+    describe('with NWS_CLAMP_LIMITS=false', () => {
+      let strictTool: typeof getForecastTool;
+
+      beforeEach(async () => {
+        vi.resetModules();
+        vi.stubEnv('NWS_CLAMP_LIMITS', 'false');
+        ({ getForecastTool: strictTool } = await import(
+          '@/mcp-server/tools/definitions/get-forecast.tool.js'
+        ));
+      });
+
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
+      it('rejects limit 157 as invalid_arguments before any request', async () => {
+        const run = await runToolContract(strictTool, {
+          latitude: 47.6062,
+          longitude: -122.3321,
+          hourly: true,
+          limit: 157,
+        });
+
+        expect(run.isError).toBe(true);
+        expect(run.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
+        });
+        expect(mockGetForecast).not.toHaveBeenCalled();
+      });
+
+      it('serves limit 156 with no clamp fields', async () => {
+        mockGetForecast.mockResolvedValue(hourlyForecast(156));
+
+        const run = await runToolContract(strictTool, {
+          latitude: 47.6062,
+          longitude: -122.3321,
+          hourly: true,
+          limit: 156,
+        });
+
+        expect(run.structuredContent).toMatchObject({ shown: 156 });
+        expect(run.structuredContent).not.toHaveProperty('requestedLimit');
+      });
+    });
+  });
+
   describe('format', () => {
     it('renders forecast markdown', () => {
       mockGetForecast.mockResolvedValueOnce(forecastResult);
@@ -866,6 +1144,9 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          distanceFromCityKm: null,
+          bearingFromCity: null,
+          gridElevationM: null,
         },
         generatedAt: '2026-04-03T12:00:00Z',
         updateTime: '2026-04-03T11:15:00Z',
@@ -907,6 +1188,9 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          distanceFromCityKm: null,
+          bearingFromCity: null,
+          gridElevationM: null,
         },
         generatedAt: '2026-04-03T12:00:00Z',
         updateTime: '2026-04-03T11:15:00Z',
@@ -930,6 +1214,9 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          distanceFromCityKm: null,
+          bearingFromCity: null,
+          gridElevationM: null,
         },
         generatedAt: '2026-04-03T12:00:00Z',
         updateTime: '2026-04-03T11:15:00Z',
@@ -965,6 +1252,9 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          distanceFromCityKm: null,
+          bearingFromCity: null,
+          gridElevationM: null,
         },
         generatedAt: '2026-04-03T12:00:00Z',
         updateTime: '2026-04-03T11:15:00Z',
@@ -990,6 +1280,52 @@ describe('nws_get_forecast', () => {
       expect(text).toContain('Short forecast 49');
       expect(text).not.toContain('more periods');
     });
+
+    it('places the forecast "from" the named place when NWS gives a distance but no bearing', () => {
+      const blocks = getForecastTool.format!({
+        location: {
+          ...forecastResult.location,
+          city: 'Ashford',
+          distanceFromCityKm: 3.2,
+          bearingFromCity: null,
+          gridElevationM: -86,
+        },
+        generatedAt: '2026-04-03T12:00:00Z',
+        updateTime: null,
+        periods: [],
+      });
+      const [heading, metadata] = (blocks[0] as { text: string }).text.split('\n');
+      expect(heading).toBe('## Forecast 3.2 km (2 mi) from Ashford, WA');
+      expect(metadata).toMatch(/ \| \*\*Grid Elevation:\*\* -86 m \(-282 ft\)$/);
+    });
+
+    it('renders a 0 m grid elevation in the metadata line', () => {
+      const blocks = getForecastTool.format!({
+        location: { ...forecastResult.location, gridElevationM: 0 },
+        generatedAt: '2026-04-03T12:00:00Z',
+        updateTime: null,
+        periods: [],
+      });
+      const metadata = (blocks[0] as { text: string }).text.split('\n')[1];
+      expect(metadata).toMatch(/ \| \*\*Grid Elevation:\*\* 0 m \(0 ft\)$/);
+    });
+  });
+
+  describe('location descriptions', () => {
+    const location = getForecastTool.output.shape.location.shape;
+
+    it('describes city as the nearest named place and state as its two-letter code', () => {
+      expect(location.city.description).toMatch(/nearest named place/i);
+      expect(location.state.description).toBe(
+        'State or territory code of the named place (e.g., WA)',
+      );
+    });
+
+    it('describes the distance and bearing as running from the named place to the point', () => {
+      expect(location.distanceFromCityKm.description).toMatch(/to the requested point/i);
+      expect(location.bearingFromCity.description).toMatch(/from the named place/i);
+      expect(location.gridElevationM.description).toMatch(/grid cell/i);
+    });
   });
 });
 
@@ -1002,6 +1338,14 @@ const API = 'https://api.weather.gov';
 const POINTS_URL = `${API}/points/47.6062,-122.3321`;
 const DAILY_URL = pointsResponse.properties.forecast;
 const HOURLY_URL = pointsResponse.properties.forecastHourly;
+/** Seattle's grid, for the cases whose `/points` names one (`pointsResponse` does not). */
+const SEATTLE_GRID_URL = `${API}/gridpoints/SEW/125,68`;
+
+const RAINIER = { latitude: 46.8529, longitude: -121.7604 };
+const RAINIER_POINTS_URL = `${API}/points/46.8529,-121.7604`;
+const RAINIER_DAILY_URL = rainierPointsResponse.properties.forecast;
+const RAINIER_HOURLY_URL = rainierPointsResponse.properties.forecastHourly;
+const RAINIER_GRID_URL = rainierPointsResponse.properties.forecastGridData;
 
 /** Seattle's grid timestamps as `/gridpoints/SEW/125,68/forecast{,/hourly}` sent them on 2026-10-23. */
 const SEATTLE_UPDATE_TIME = '2026-10-23T07:28:59+00:00';
@@ -1233,16 +1577,28 @@ describe('nws_get_forecast over the real NWS service', () => {
       expect(gridUrls()).toEqual([DAILY_URL]);
     });
 
+    /** The hint `decodeCursor` sends for a token it cannot read or whose window is not a safe integer. */
+    const DECODER_HINT =
+      'Omit cursor to start from the first page, or pass the next-page cursor from the previous response unchanged.';
+    /** The hint this tool sends for a token that decodes but that it never mints. */
+    const TOOL_HINT =
+      'Omit cursor to start from the first period, or pass the nextCursor from the previous response unchanged.';
+
+    /** A raw token, for a window `encodeCursor` refuses to mint. */
+    const raw = (state: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(state)).toString('base64url');
+
     it.each([
-      ['not base64 JSON', '!!not-a-cursor!!'],
-      ['a fractional offset', encodeCursor({ offset: 1.5, limit: 48 })],
-      ['a fractional limit', encodeCursor({ offset: 0, limit: 2.5 })],
-      ['a zero limit', encodeCursor({ offset: 0, limit: 0 })],
-      ['a string mode', encodeCursor({ offset: 48, limit: 48, hourly: 'true' })],
-      ['a null mode', encodeCursor({ offset: 48, limit: 48, hourly: null })],
+      ['not base64 JSON', '!!not-a-cursor!!', DECODER_HINT],
+      ['a fractional offset', raw({ offset: 1.5, limit: 48 }), DECODER_HINT],
+      ['a fractional limit', raw({ offset: 0, limit: 2.5 }), DECODER_HINT],
+      ['a zero limit', raw({ offset: 0, limit: 0 }), DECODER_HINT],
+      ['an offset past the safe-integer range', raw({ offset: 2 ** 53, limit: 48 }), DECODER_HINT],
+      ['a string mode', encodeCursor({ offset: 48, limit: 48, hourly: 'true' }), TOOL_HINT],
+      ['a null mode', encodeCursor({ offset: 48, limit: 48, hourly: null }), TOOL_HINT],
     ])(
       'rejects a cursor that is %s as InvalidParams (invalid_cursor) with no request',
-      async (_label, cursor) => {
+      async (_label, cursor, hint) => {
         // Catch-all: an attempted request is recorded rather than rejected unseen.
         http.route({ match: /.*/, respond: () => geoJson({}, 404) });
 
@@ -1261,9 +1617,492 @@ describe('nws_get_forecast over the real NWS service', () => {
         ).error;
         expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
         expect(error.data?.reason).toBe('invalid_cursor');
-        expect(error.data?.recovery?.hint).toContain('nextCursor');
+        expect(error.data?.recovery?.hint).toBe(hint);
         expect(http.calls).toHaveLength(0);
       },
     );
+  });
+
+  /** The forecast fields issues #87 and #89 add, read off a success result. */
+  type PlacedForecast = {
+    location: Record<string, unknown>;
+    periods: { name: string; startTime: string; windGustKmh?: number | null }[];
+    nextCursor?: string;
+    notice?: string;
+    precipitationAmounts?: unknown[];
+  };
+
+  async function callPlaced(args: Record<string, unknown>) {
+    const { data, text } = await call(args);
+    return { data: data as unknown as PlacedForecast, text };
+  }
+
+  const allUrls = () => http.calls.map((c) => c.request.url);
+
+  /** Every period's `**Wind:**` segment, up to the next `|` or the line end. */
+  const windSegments = (text: string) =>
+    [...text.matchAll(/\*\*Wind:\*\* ([^|\n]*?)(?: \||$)/gm)].map((m) => m[1]);
+
+  describe('distance, bearing, and grid elevation from the requested point (issue #87)', () => {
+    const rainierLocation = {
+      city: 'Ashford',
+      state: 'WA',
+      office: 'SEW',
+      timeZone: 'America/Los_Angeles',
+      forecastZone: 'WAZ304',
+      county: 'WAC053',
+      distanceFromCityKm: 19.9,
+      bearingFromCity: 'ENE',
+      gridElevationM: 3890,
+    };
+
+    function routeRainier(hourlyBody: unknown = rainierHourlyForecastResponse) {
+      http.route(
+        { match: RAINIER_POINTS_URL, respond: () => geoJson(rainierPointsResponse) },
+        { match: RAINIER_DAILY_URL, respond: () => geoJson(rainierDailyForecastResponse) },
+        { match: RAINIER_HOURLY_URL, respond: () => geoJson(hourlyBody) },
+      );
+    }
+
+    /** The Rainier `/points` body with its relativeLocation properties overridden by `place`. */
+    const rainierPointsAt = (place: Record<string, unknown>) => ({
+      properties: {
+        ...rainierPointsResponse.properties,
+        relativeLocation: {
+          properties: { ...rainierPointsResponse.properties.relativeLocation.properties, ...place },
+        },
+      },
+    });
+
+    /** Route the Rainier point, its relativeLocation overridden by `place`, and its 7-day forecast. */
+    function routeRainierPlace(place: Record<string, unknown>) {
+      http.route(
+        { match: RAINIER_POINTS_URL, respond: () => geoJson(rainierPointsAt(place)) },
+        { match: RAINIER_DAILY_URL, respond: () => geoJson(rainierDailyForecastResponse) },
+      );
+    }
+
+    it('places the Mount Rainier summit forecast 19.9 km ENE of Ashford at 3890 m on both surfaces', async () => {
+      routeRainier();
+
+      const { data, text } = await callPlaced(RAINIER);
+
+      expect(data.location).toEqual(rainierLocation);
+      const [heading, metadata] = text.split('\n');
+      expect(heading).toBe('## Forecast 19.9 km (12.4 mi) ENE of Ashford, WA');
+      expect(metadata).toMatch(
+        /^\*\*Office:\*\* SEW \| .* \| \*\*County Zone:\*\* WAC053 \| \*\*Grid Elevation:\*\* 3890 m \(12762 ft\)$/,
+      );
+    });
+
+    it('carries the same location in hourly mode, on every cursor page, and adds no request', async () => {
+      // 156 hourly periods, on the Rainier grid's elevation.
+      routeRainier({
+        properties: {
+          ...seattleHourlyResponse.properties,
+          elevation: rainierDailyForecastResponse.properties.elevation,
+        },
+      });
+
+      const pages: PlacedForecast[] = [];
+      let cursor: string | undefined;
+      do {
+        const { data } = await callPlaced(
+          cursor ? { ...RAINIER, cursor } : { ...RAINIER, hourly: true },
+        );
+        pages.push(data);
+        cursor = data.nextCursor;
+      } while (cursor);
+      const daily = await callPlaced(RAINIER);
+
+      expect(pages).toHaveLength(4);
+      for (const { location } of [...pages, daily.data]) expect(location).toEqual(rainierLocation);
+      // `/points` once (cached), then only the forecast each call already made.
+      expect(allUrls()).toEqual([
+        RAINIER_POINTS_URL,
+        ...Array(4).fill(RAINIER_HOURLY_URL),
+        RAINIER_DAILY_URL,
+      ]);
+    });
+
+    it('keeps "Forecast for" and a null bearing at a 0 distance (a point inside the place)', async () => {
+      http.route(
+        { match: POINTS_URL, respond: () => geoJson(seattleInsideCityPointsResponse) },
+        { match: DAILY_URL, respond: () => geoJson(seattleDailyResponse) },
+      );
+
+      const { data, text } = await callPlaced({});
+
+      expect(data.location).toMatchObject({
+        city: 'Seattle',
+        distanceFromCityKm: 0,
+        bearingFromCity: null,
+      });
+      expect(text.split('\n')[0]).toBe('## Forecast for Seattle, WA');
+    });
+
+    it('reports null distance, bearing, and elevation when NWS omits them, with no Grid Elevation segment', async () => {
+      // `pointsResponse` has no relativeLocation distance or bearing; the forecast no elevation.
+      routeSeattle();
+
+      const { data, text } = await callPlaced({});
+
+      expect(data.location).toMatchObject({
+        distanceFromCityKm: null,
+        bearingFromCity: null,
+        gridElevationM: null,
+      });
+      expect(text.split('\n')[0]).toBe('## Forecast for Seattle, WA');
+      expect(text).not.toContain('Grid Elevation');
+    });
+
+    it.each([
+      ['a distance in another unit', { distance: { unitCode: 'wmoUnit:km', value: 19.9 } }],
+      ['a null distance', { distance: { unitCode: 'wmoUnit:m', value: null } }],
+    ])('reads %s as unknown rather than converting it', async (_label, override) => {
+      routeRainierPlace(override);
+
+      const { data, text } = await callPlaced(RAINIER);
+
+      expect(data.location).toMatchObject({ distanceFromCityKm: null, bearingFromCity: null });
+      expect(text.split('\n')[0]).toBe('## Forecast for Ashford, WA');
+    });
+
+    it.each([
+      [
+        'an unreadable city',
+        { city: null },
+        'state',
+        'WA',
+        '## Forecast 19.9 km (12.4 mi) ENE of WA',
+      ],
+      [
+        'an unreadable state',
+        { state: 7 },
+        'city',
+        'Ashford',
+        '## Forecast 19.9 km (12.4 mi) ENE of Ashford',
+      ],
+    ])(
+      'keeps the other place field, the distance, and the bearing past %s, on both surfaces',
+      async (_label, override, keptField, kept, heading) => {
+        routeRainierPlace(override);
+
+        const { data, text } = await callPlaced(RAINIER);
+
+        expect(data.location).toMatchObject({
+          [keptField]: kept,
+          distanceFromCityKm: 19.9,
+          bearingFromCity: 'ENE',
+        });
+        expect(text.split('\n')[0]).toBe(heading);
+      },
+    );
+
+    it('names an unnamed place in the heading when neither place field is readable', async () => {
+      routeRainierPlace({ city: null, state: 7 });
+
+      const { data, text } = await callPlaced(RAINIER);
+
+      expect(data.location).toMatchObject({
+        city: '',
+        state: '',
+        distanceFromCityKm: 19.9,
+        bearingFromCity: 'ENE',
+      });
+      expect(text.split('\n')[0]).toBe('## Forecast 19.9 km (12.4 mi) ENE of an unnamed place');
+    });
+
+    it('rounds a 19960 m distance to 20 km, not down to 19.9, on both surfaces', async () => {
+      routeRainierPlace({ distance: { unitCode: 'wmoUnit:m', value: 19960 } });
+
+      const { data, text } = await callPlaced(RAINIER);
+
+      expect(data.location).toMatchObject({ distanceFromCityKm: 20, bearingFromCity: 'ENE' });
+      expect(text.split('\n')[0]).toBe('## Forecast 20 km (12.4 mi) ENE of Ashford, WA');
+    });
+
+    it('gives a 30 m distance with a bearing as 0 km, no bearing, and "Forecast for"', async () => {
+      // 30 m rounds to 0.0 km, so the point reads as inside the place: no direction from it.
+      routeRainierPlace({
+        distance: { unitCode: 'wmoUnit:m', value: 30 },
+        bearing: { unitCode: 'wmoUnit:degree_(angle)', value: 60 },
+      });
+
+      const { data, text } = await callPlaced(RAINIER);
+
+      expect(data.location).toMatchObject({ distanceFromCityKm: 0, bearingFromCity: null });
+      expect(text.split('\n')[0]).toBe('## Forecast for Ashford, WA');
+    });
+
+    it('re-resolves /points once its 1-hour cache entry expires, and serves the new place', async () => {
+      // The second /points answer names another place, so a reused first answer shows.
+      http.route(
+        { match: RAINIER_POINTS_URL, once: true, respond: () => geoJson(rainierPointsResponse) },
+        {
+          match: RAINIER_POINTS_URL,
+          respond: () =>
+            geoJson(
+              rainierPointsAt({
+                city: 'Paradise',
+                distance: { unitCode: 'wmoUnit:m', value: 5000 },
+                bearing: { unitCode: 'wmoUnit:degree_(angle)', value: 180 },
+              }),
+            ),
+        },
+        { match: RAINIER_DAILY_URL, respond: () => geoJson(rainierDailyForecastResponse) },
+      );
+      const start = Date.now();
+
+      const first = await callPlaced(RAINIER);
+      vi.setSystemTime(start + 59 * 60_000);
+      const cached = await callPlaced(RAINIER);
+
+      expect(allUrls()).toEqual([RAINIER_POINTS_URL, RAINIER_DAILY_URL, RAINIER_DAILY_URL]);
+      for (const { data, text } of [first, cached]) {
+        expect(data.location).toEqual(rainierLocation);
+        expect(text.split('\n')[0]).toBe('## Forecast 19.9 km (12.4 mi) ENE of Ashford, WA');
+      }
+
+      vi.setSystemTime(start + 61 * 60_000);
+      const refreshed = await callPlaced(RAINIER);
+
+      expect(allUrls()).toEqual([
+        RAINIER_POINTS_URL,
+        RAINIER_DAILY_URL,
+        RAINIER_DAILY_URL,
+        RAINIER_POINTS_URL,
+        RAINIER_DAILY_URL,
+      ]);
+      expect(refreshed.data.location).toEqual({
+        ...rainierLocation,
+        city: 'Paradise',
+        distanceFromCityKm: 5,
+        bearingFromCity: 'S',
+      });
+      expect(refreshed.text.split('\n')[0]).toBe('## Forecast 5 km (3.1 mi) S of Paradise, WA');
+    });
+
+    it('reads a grid elevation in feet as unknown, with no Grid Elevation segment', async () => {
+      http.route(
+        { match: RAINIER_POINTS_URL, respond: () => geoJson(rainierPointsResponse) },
+        {
+          match: RAINIER_DAILY_URL,
+          respond: () =>
+            geoJson({
+              properties: {
+                ...rainierDailyForecastResponse.properties,
+                elevation: { unitCode: 'wmoUnit:ft', value: 12762 },
+              },
+            }),
+        },
+      );
+
+      const { data, text } = await callPlaced(RAINIER);
+
+      expect(data.location).toMatchObject({ distanceFromCityKm: 19.9, gridElevationM: null });
+      expect(text).not.toContain('Grid Elevation');
+    });
+  });
+
+  describe('per-period wind gusts from the forecast grid (issue #89)', () => {
+    /** The four periods of the Rainier 7-day fixture, by name. */
+    const RAINIER_DAY_NAMES = ['This Afternoon', 'Tonight', 'Saturday', 'Saturday Night'];
+
+    function routeRainier(grid: unknown = rainierGridResponse) {
+      http.route(
+        { match: RAINIER_POINTS_URL, respond: () => geoJson(rainierPointsResponse) },
+        { match: RAINIER_DAILY_URL, respond: () => geoJson(rainierDailyForecastResponse) },
+        { match: RAINIER_HOURLY_URL, respond: () => geoJson(rainierHourlyForecastResponse) },
+        { match: RAINIER_GRID_URL, respond: () => geoJson(grid) },
+      );
+    }
+
+    it('gives each 7-day period the peak of every gust interval overlapping it, on both surfaces', async () => {
+      routeRainier();
+
+      const { data, text } = await callPlaced({ ...RAINIER, include_gusts: true });
+
+      /**
+       * This Afternoon (23Z–02Z): 23Z, 00Z, 01Z → 18.52. Tonight (02Z–14Z): up to the
+       * 13Z/PT2H interval straddling its end → 29.632. Saturday (14Z–02Z): that same
+       * interval straddling its start, and 00Z/PT3H straddling its end → 40.744.
+       * An interval ending exactly at a period's start (01Z/PT1H for Tonight) is not in it.
+       */
+      expect(data.periods.map((p) => [p.name, p.windGustKmh])).toEqual([
+        ['This Afternoon', 19],
+        ['Tonight', 30],
+        ['Saturday', 41],
+        ['Saturday Night', 50],
+      ]);
+      expect(windSegments(text)).toEqual([
+        '6 mph WNW, gusts 12 mph (19 km/h)',
+        '8 to 15 mph NW, gusts 19 mph (30 km/h)',
+        '5 to 16 mph W, gusts 25 mph (41 km/h)',
+        '14 to 22 mph SSE, gusts 31 mph (50 km/h)',
+      ]);
+      expect(data.notice).toBeUndefined();
+      expect(allUrls()).toEqual([RAINIER_POINTS_URL, RAINIER_DAILY_URL, RAINIER_GRID_URL]);
+    });
+
+    it('gives each hourly period the value of the interval it falls inside', async () => {
+      routeRainier();
+
+      const { data } = await callPlaced({ ...RAINIER, hourly: true, include_gusts: true });
+
+      // 01Z, 02Z, then three hours inside 03Z/PT3H, 06Z, 07Z, and the first hour of 08Z/PT5H.
+      expect(data.periods.map((p) => p.windGustKmh)).toEqual([19, 20, 24, 24, 24, 28, 26, 28]);
+    });
+
+    it('returns null and renders no gust segment where no overlapping interval has a value', async () => {
+      routeRainier({
+        properties: {
+          windGust: {
+            uom: 'wmoUnit:km_h-1',
+            values: [
+              // Null over This Afternoon; Tonight and later have no interval at all.
+              { validTime: '2026-11-27T23:00:00+00:00/PT3H', value: null },
+              // Ends where This Afternoon starts: touches it, does not overlap it.
+              { validTime: '2026-11-27T20:00:00+00:00/PT3H', value: 90 },
+            ],
+          },
+        },
+      });
+
+      const { data, text } = await callPlaced({ ...RAINIER, include_gusts: true });
+
+      expect(data.periods.map((p) => p.windGustKmh)).toEqual([null, null, null, null]);
+      // Saturday's NWS prose mentions gusts; the Wind segments carry none.
+      expect(windSegments(text)).toEqual([
+        '6 mph WNW',
+        '8 to 15 mph NW',
+        '5 to 16 mph W',
+        '14 to 22 mph SSE',
+      ]);
+      expect(data.notice).toBeUndefined();
+    });
+
+    it('omits windGustKmh and makes no grid request without include_gusts or include_amounts', async () => {
+      routeRainier();
+
+      const { data } = await callPlaced(RAINIER);
+
+      expect(data.periods.map((p) => p.name)).toEqual(RAINIER_DAY_NAMES);
+      for (const period of data.periods) expect(period).not.toHaveProperty('windGustKmh');
+      expect(allUrls()).toEqual([RAINIER_POINTS_URL, RAINIER_DAILY_URL]);
+    });
+
+    it('serves include_amounts and include_gusts from one grid request', async () => {
+      routeRainier();
+
+      const both = await callPlaced({ ...RAINIER, include_amounts: true, include_gusts: true });
+      const amountsOnly = await callPlaced({ ...RAINIER, include_amounts: true });
+
+      expect(both.data.precipitationAmounts).toHaveLength(3);
+      expect(both.data.periods.map((p) => p.windGustKmh)).toEqual([19, 30, 41, 50]);
+      expect(amountsOnly.data.precipitationAmounts).toHaveLength(3);
+      expect(amountsOnly.data.periods.map((p) => p.name)).toEqual(RAINIER_DAY_NAMES);
+      for (const period of amountsOnly.data.periods)
+        expect(period).not.toHaveProperty('windGustKmh');
+      expect(allUrls()).toEqual([
+        RAINIER_POINTS_URL,
+        RAINIER_DAILY_URL,
+        RAINIER_GRID_URL,
+        RAINIER_DAILY_URL,
+        RAINIER_GRID_URL,
+      ]);
+    });
+
+    it('attaches gusts to a cursor page by each period’s own time, not its position', async () => {
+      /**
+       * The grid starts six hours before the first hourly period, as NWS grids start
+       * before the forecast, with PT1H intervals valued at their hour from the grid
+       * start: period k falls inside interval k + 6. Pairing by array position would
+       * give period k interval k's value instead.
+       */
+      const firstStartMs = Date.parse(seattleHourlyResponse.properties.periods[0]!.startTime);
+      const gridStartMs = firstStartMs - 6 * 3_600_000;
+      http.route(
+        {
+          match: POINTS_URL,
+          respond: () =>
+            geoJson({
+              properties: { ...pointsResponse.properties, forecastGridData: SEATTLE_GRID_URL },
+            }),
+        },
+        { match: HOURLY_URL, respond: () => geoJson(seattleHourlyResponse) },
+        {
+          match: SEATTLE_GRID_URL,
+          respond: () =>
+            geoJson({
+              properties: {
+                windGust: {
+                  uom: 'wmoUnit:km_h-1',
+                  values: Array.from({ length: 170 }, (_, hour) => ({
+                    validTime: `${new Date(gridStartMs + hour * 3_600_000).toISOString().replace('.000Z', '+00:00')}/PT1H`,
+                    value: hour,
+                  })),
+                },
+              },
+            }),
+        },
+      );
+
+      const first = await callPlaced({ hourly: true, include_gusts: true });
+      const second = await callPlaced({ cursor: first.data.nextCursor, include_gusts: true });
+      const withoutFlag = await callPlaced({ cursor: first.data.nextCursor });
+
+      expect(first.data.periods.map((p) => p.windGustKmh)).toEqual(
+        Array.from({ length: 48 }, (_, k) => k + 6),
+      );
+      expect(second.data.periods.map((p) => p.windGustKmh)).toEqual(
+        Array.from({ length: 48 }, (_, k) => 48 + k + 6),
+      );
+      // include_gusts is per call: the cursor does not carry it.
+      expect(withoutFlag.data.periods).toHaveLength(48);
+      for (const period of withoutFlag.data.periods)
+        expect(period).not.toHaveProperty('windGustKmh');
+      expect(allUrls()).toEqual([
+        POINTS_URL,
+        HOURLY_URL,
+        SEATTLE_GRID_URL,
+        HOURLY_URL,
+        SEATTLE_GRID_URL,
+        HOURLY_URL,
+      ]);
+    });
+
+    it('sends one notice naming both a gust gap and the paging window', async () => {
+      // The grid has no windGust layer; the first hourly page holds 48 of 156 periods.
+      http.route(
+        {
+          match: POINTS_URL,
+          respond: () =>
+            geoJson({
+              properties: { ...pointsResponse.properties, forecastGridData: SEATTLE_GRID_URL },
+            }),
+        },
+        { match: HOURLY_URL, respond: () => geoJson(seattleHourlyResponse) },
+        { match: SEATTLE_GRID_URL, respond: () => geoJson({ properties: {} }) },
+      );
+
+      const run = await runToolContract(tool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+        hourly: true,
+        include_amounts: true,
+        include_gusts: true,
+      });
+      const data = run.structuredContent as unknown as PlacedForecast;
+
+      expect(data.notice).toContain('first 48 of 156 forecast periods');
+      expect(data.notice).toContain('quantitativePrecipitation, snowfallAmount, iceAccumulation');
+      expect(data.notice).toContain('no windGust layer');
+      expect(data.periods).toHaveLength(48);
+      for (const period of data.periods) expect(period).not.toHaveProperty('windGustKmh');
+      const text = contentText(run);
+      expect(text).toContain('first 48 of 156 forecast periods');
+      expect(text).toContain('no windGust layer');
+    });
   });
 });

@@ -6,6 +6,7 @@
 import { createMockContext, getEnrichment } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ZoneForecastResult } from '@/services/nws/nws-service.js';
+import { zoneSourceInEffect } from '../fixtures/nws-responses.js';
 
 const mockGetZoneForecast = vi.fn<() => Promise<ZoneForecastResult>>();
 
@@ -60,7 +61,7 @@ describe('nws_get_zone_forecast extended', () => {
 
   describe('handler — normalization', () => {
     it('trims and uppercases zone_id before calling service', async () => {
-      mockGetZoneForecast.mockResolvedValueOnce(baseResult);
+      mockGetZoneForecast.mockResolvedValueOnce({ ...baseResult, sourceCheck: zoneSourceInEffect });
 
       const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
       const input = getZoneForecastTool.input.parse({ zone_id: '  waz315  ' });
@@ -72,7 +73,11 @@ describe('nws_get_zone_forecast extended', () => {
 
   describe('handler — enrichment', () => {
     it('sets periodCount to 0 for empty periods result', async () => {
-      mockGetZoneForecast.mockResolvedValueOnce({ ...baseResult, periods: [] });
+      mockGetZoneForecast.mockResolvedValueOnce({
+        ...baseResult,
+        periods: [],
+        sourceCheck: zoneSourceInEffect,
+      });
 
       const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
       const input = getZoneForecastTool.input.parse({ zone_id: 'WAZ315' });
@@ -85,6 +90,7 @@ describe('nws_get_zone_forecast extended', () => {
     it('sets periodCount to match returned periods', async () => {
       const manyPeriods: ZoneForecastResult = {
         ...baseResult,
+        sourceCheck: zoneSourceInEffect,
         periods: Array.from({ length: 14 }, (_, i) => ({
           number: i + 1,
           name: `Period ${i + 1}`,
@@ -104,7 +110,7 @@ describe('nws_get_zone_forecast extended', () => {
 
   describe('handler — output shape', () => {
     it('preserves zoneId as supplied (after normalization)', async () => {
-      mockGetZoneForecast.mockResolvedValueOnce(baseResult);
+      mockGetZoneForecast.mockResolvedValueOnce({ ...baseResult, sourceCheck: zoneSourceInEffect });
 
       const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
       const input = getZoneForecastTool.input.parse({ zone_id: 'WAZ315' });
@@ -115,7 +121,11 @@ describe('nws_get_zone_forecast extended', () => {
     });
 
     it('returns empty periods array when upstream has none', async () => {
-      mockGetZoneForecast.mockResolvedValueOnce({ ...baseResult, periods: [] });
+      mockGetZoneForecast.mockResolvedValueOnce({
+        ...baseResult,
+        periods: [],
+        sourceCheck: zoneSourceInEffect,
+      });
 
       const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
       const input = getZoneForecastTool.input.parse({ zone_id: 'WAZ315' });
@@ -125,7 +135,7 @@ describe('nws_get_zone_forecast extended', () => {
     });
 
     it('maps period number, name, and detailedForecast correctly', async () => {
-      mockGetZoneForecast.mockResolvedValueOnce(baseResult);
+      mockGetZoneForecast.mockResolvedValueOnce({ ...baseResult, sourceCheck: zoneSourceInEffect });
 
       const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
       const input = getZoneForecastTool.input.parse({ zone_id: 'WAZ315' });

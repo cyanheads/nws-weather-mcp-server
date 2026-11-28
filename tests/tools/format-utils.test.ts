@@ -6,10 +6,76 @@
 import { describe, expect, it } from 'vitest';
 import {
   cToF,
+  formatDistanceKm,
+  formatElevation,
+  formatGust,
+  formatRawReport,
   formatTimestamp,
+  formatWind,
   fToC,
   zoneCodeToTimeZone,
 } from '@/mcp-server/tools/format-utils.js';
+
+/**
+ * Each expected span is what CommonMark reads back as the report: a code span closes
+ * only on a backtick run of its opening length, keeps `*`, `<`, `|`, and `#` literal,
+ * and drops one padding space from each side when both are present.
+ */
+describe('formatRawReport', () => {
+  it.each([
+    [
+      'a METAR',
+      'PHNL 111153Z 06013G24KT 10SM 25/17 A3012 RMK AO2 SLP199 T02500172',
+      '`PHNL 111153Z 06013G24KT 10SM 25/17 A3012 RMK AO2 SLP199 T02500172`',
+    ],
+    ['HTML, emphasis, and a pipe', 'A <b>x</b> *x* a|b', '`A <b>x</b> *x* a|b`'],
+    ['a backtick run, outgrown by the delimiter', 'A ``B`` C', '```A ``B`` C```'],
+    ['a backtick at the edge, padded off the delimiter', '`x', '`` `x ``'],
+    ['a space at both ends, padded so neither is stripped', ' x ', '`  x  `'],
+    ['a line break before a heading, kept on one line', 'KSEA 1\n# x', '`KSEA 1 # x`'],
+    ['every line-break form, each as one space', 'a\r\nb\rc\nd', '`a b c d`'],
+    ['line breaks at both ends, padded once spaced', '\nx\n', '`  x  `'],
+  ])('renders %s as one code span on one line', (_label, raw, span) => {
+    expect(formatRawReport(raw)).toBe(span);
+    expect(formatRawReport(raw)).not.toMatch(/[\r\n]/);
+  });
+
+  it('renders an empty report as nothing', () => {
+    expect(formatRawReport('')).toBe('');
+  });
+});
+
+describe('formatElevation', () => {
+  it('renders whole meters with the feet of the shown value', () => {
+    expect(formatElevation(3890)).toBe('3890 m (12762 ft)');
+    // 1271.4 m shows as 1271 m, so the feet are 1271 m's (4170), not 1271.4 m's (4171)
+    expect(formatElevation(1271.4)).toBe('1271 m (4170 ft)');
+    expect(formatElevation(0)).toBe('0 m (0 ft)');
+    expect(formatElevation(-28)).toBe('-28 m (-92 ft)');
+  });
+});
+
+describe('formatDistanceKm', () => {
+  it('renders the tenth-of-a-kilometer value with miles at one decimal', () => {
+    expect(formatDistanceKm(19.9)).toBe('19.9 km (12.4 mi)');
+    expect(formatDistanceKm(25.3)).toBe('25.3 km (15.7 mi)');
+    expect(formatDistanceKm(0.4)).toBe('0.4 km (0.2 mi)');
+    expect(formatDistanceKm(12)).toBe('12 km (7.5 mi)');
+  });
+});
+
+describe('formatGust', () => {
+  it('renders a gust in mph with its whole km/h', () => {
+    expect(formatGust(41)).toBe('gusts 25 mph (41 km/h)');
+    expect(formatGust(25.9)).toBe('gusts 16 mph (26 km/h)');
+    expect(formatGust(0)).toBe('gusts 0 mph (0 km/h)');
+  });
+
+  it('is the gust segment formatWind renders for an observation', () => {
+    expect(formatWind(24, 225, 41)).toBe('225° 15 mph (24 km/h), gusts 25 mph (41 km/h)');
+    expect(formatWind(null, null, 44)).toBe('sustained not reported, gusts 27 mph (44 km/h)');
+  });
+});
 
 describe('cToF / fToC', () => {
   it('converts Celsius to Fahrenheit', () => {

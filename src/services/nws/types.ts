@@ -11,8 +11,19 @@ export interface NwsValue {
 
 /** A /points cell inside the NWS forecast grid, with the URLs that route from it. */
 export interface GriddedPoint {
+  /**
+   * 16-point compass direction from `city` to the point (`relativeLocation` bearing);
+   * null when the distance is 0 or unknown, or NWS sends no bearing in degrees.
+   */
+  readonly bearingFromCity: string | null;
+  /** The `relativeLocation` place NWS names for the point; `''` when it names none. */
   readonly city: string;
   readonly county: string;
+  /**
+   * km, to 0.1, from `city`'s boundary to the point (`relativeLocation` distance); 0 for
+   * a point inside the place, null when NWS sends no distance in meters.
+   */
+  readonly distanceFromCityKm: number | null;
   readonly forecastGridDataUrl: string | undefined;
   readonly forecastHourlyUrl: string;
   readonly forecastUrl: string;
@@ -66,6 +77,12 @@ export interface ForecastPeriod {
   readonly temperature: number;
   readonly temperatureUnit: string;
   readonly windDirection: string;
+  /**
+   * Whole km/h, the highest grid windGust among the intervals overlapping this period;
+   * null when none has a value. Present only when the call asked for gusts and the
+   * grid's gust layer was usable.
+   */
+  readonly windGustKmh?: number | null;
   readonly windSpeed: string;
 }
 
@@ -188,6 +205,8 @@ export interface Observation {
   readonly barometricPressure: NwsValue;
   readonly cloudLayers: readonly CloudLayer[];
   readonly dewpoint: NwsValue;
+  /** m, the station's elevation as the observation record states it; null when none in meters. */
+  readonly elevation: NwsValue;
   readonly heatIndex: NwsValue;
   /** mm, from the METAR 6-group on the 03/09/15/21 UTC reports; 0 is a trace, null no amount. */
   readonly precipitationLast3Hours: NwsValue;
@@ -195,6 +214,11 @@ export interface Observation {
   readonly precipitationLast6Hours: NwsValue;
   /** mm, from the METAR P group; 0 is a trace, null no amount (the group is omitted when dry). */
   readonly precipitationLastHour: NwsValue;
+  /**
+   * The station's report as NWS received it (a METAR on airport stations), verbatim;
+   * `""` when NWS sends none, as it does for most non-METAR networks.
+   */
+  readonly rawMessage: string;
   readonly relativeHumidity: NwsValue;
   /** Pa, from the SLP remark of an hourly METAR (SLP129 → 101290); null on 5-minute records. */
   readonly seaLevelPressure: NwsValue;

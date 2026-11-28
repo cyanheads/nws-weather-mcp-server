@@ -7,22 +7,17 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, escapeMarkdownInline, paginateArray } from '@cyanheads/mcp-ts-core/utils';
 import { getNwsService } from '@/services/nws/nws-service.js';
-import {
-  clampPageLimit,
-  composeNotice,
-  type PageLimit,
-  validatePageWindow,
-} from '../page-limit.js';
+import { clampPageLimit, composeNotice, type PageLimit, pageLimitInput } from '../page-limit.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
 /**
- * Upper bound on stations per page. The NWS grid-stations endpoint returns the
- * whole collection in one response (~70 near a metro grid cell), so the service
- * hands back the complete distance-sorted set and this tool windows it. Stations
- * past the window are reachable through the `nextCursor` continuation token. A
- * larger `limit` is served up to this cap rather than rejected.
+ * Upper bound on stations per page: the most the NWS grid-stations list returns
+ * in one response (its `limit` tops out at 500). The service fetches that whole
+ * list (~70 near a metro grid cell) and this tool windows the distance-sorted
+ * set, so a page can hold every station near the point. Stations past the window
+ * are reachable through the `nextCursor` continuation token.
  */
-const MAX_STATIONS = 50;
+const MAX_STATIONS = 500;
 
 export const findStationsTool = tool('nws_find_stations', {
   description:
@@ -45,14 +40,13 @@ export const findStationsTool = tool('nws_find_stations', {
   input: z.object({
     latitude: z.number().min(-90).max(90).describe('Center latitude for proximity search.'),
     longitude: z.number().min(-180).max(180).describe('Center longitude for proximity search.'),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .default(10)
-      .describe(
-        `Max stations per page. A page holds at most ${MAX_STATIONS}; a larger limit is served as ${MAX_STATIONS} and reported through requestedLimit and effectiveLimit. totalCount still reports every station near the point, so pass the returned nextCursor as cursor to reach the rest.`,
-      ),
+    limit: pageLimitInput({
+      cap: MAX_STATIONS,
+      defaultLimit: 10,
+      subject: 'Stations per page',
+      guidance:
+        'totalCount still reports every station near the point, so pass the returned nextCursor as cursor to reach the rest.',
+    }),
     cursor: z
       .string()
       .optional()
@@ -125,15 +119,9 @@ export const findStationsTool = tool('nws_find_stations', {
 
   async handler(input, ctx) {
     const cursor = unsetIfBlank(input.cursor);
-    if (cursor !== undefined) {
-      const { offset, limit } = decodeCursor(cursor, ctx);
-      validatePageWindow(
-        offset,
-        limit,
-        cursor,
-        'Omit cursor to restart from the nearest station, or pass the previous nextCursor unchanged.',
-      );
-    }
+    // A token that does not decode fails before the station lookup, not after it
+    // inside `paginateArray`.
+    if (cursor !== undefined) decodeCursor(cursor, ctx);
     const result = await getNwsService().findStations(input.latitude, input.longitude, ctx);
 
     const allStations = [...result.stations];
@@ -146,7 +134,7 @@ export const findStationsTool = tool('nws_find_stations', {
     // to the cap; `paginateArray` applies its cap to cursor pages alone.
     const { effectiveLimit, clamp }: PageLimit = cursor
       ? { effectiveLimit: input.limit }
-      : clampPageLimit(input.limit, MAX_STATIONS);
+      : clampPageLimit(input.limit, MAX_STATIONS, 'nws_find_stations', ctx);
     const page = paginateArray(allStations, cursor, effectiveLimit, MAX_STATIONS, ctx);
 
     const stations = page.items.map((s) => ({

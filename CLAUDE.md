@@ -2,7 +2,7 @@
 
 **Server:** nws-weather-mcp-server
 **Version:** 0.12.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.22`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.24`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.4.0
 **Zod:** ^4.6.7
@@ -22,23 +22,23 @@ Full design in `docs/design.md`. Key constraints:
 - **No geocoding:** API is coordinates-only. Tools accept lat/lon directly.
 - **Alert quirks:** `/alerts/active` has no `limit` param (returns 400) and no upstream cursor. Filter by area/severity, then window the fetched array locally. `/alerts` (the issuance window behind `start`/`end`) takes a `limit` up to 500 and matches `event` by exact type name only; its own cursor drops messages that share a `sent` instant, so it is never used. `/alerts/active/count` rejects every query parameter with a 400, so `nws_get_alert_counts` takes no filters.
 - **Transient 500s:** Grid forecast endpoints occasionally fail. Retry with backoff.
-- **Hourly = 156 periods:** Handler windows returned periods to 48 so `structuredContent` and `content[]` share the same bounded set; pre-page total + truncation notice surfaced via enrichment.
-- **Paging is local windowing, with two upstream exceptions.** `nws_get_forecast`, `nws_find_stations`, and `nws_search_alerts` (the active alerts) each fetch their whole collection, then window it locally. Each takes an opaque `cursor` input and surfaces `nextCursor` as enrichment, **omitted** on the last page per the MCP spec, so the Zod field is `.optional()` and never `.nullable()`. `nws_find_stations` windows with `paginateArray` from `@cyanheads/mcp-ts-core/utils` (the generic pagination utility — not the tenant-scoped, signed `encodeCursor`/`decodeCursor` pair in the storage layer). `paginateArray` re-mints `{ offset, limit }` only, so the two tools whose query a call can change mint their own token with the generic `encodeCursor`/`decodeCursor` pair it builds on: `nws_search_alerts` carries the normalized filters (`area`, `point`, `zone`, `region_type`, `region`, `event`, `severity`, `urgency`, `certainty`, `message_type`, `status`, `start`, `end`), and `nws_get_forecast` carries its mode (daily or hourly), each beside `offset` and `limit`. Both decode the token before any NWS request. On a continued page the carried query governs and the matching inputs are ignored, as `limit` is; a token without it (`{ offset, limit }`, the earlier shape) still decodes and takes its query from the inputs. A token that does not decode, carries a non-integer `offset` or `limit`, or carries filters that fail the input checks (alerts) or a non-boolean mode (forecast) fails as `-32602 InvalidParams` (`invalid_cursor`); `nws_find_stations` decodes and applies the shared integer-window validation in `page-limit.ts` before its station lookup; all three tools treat a blank cursor as unset. Leave it; do not convert it to a declared `errors[]` reason. Nothing caches the fetched collection (only `/points` grid resolution, 1h), so pages are contiguous within one response and **not** across separate calls: never document or promise a cross-call no-gap/no-overlap guarantee, least of all for the active alerts. **The exceptions page upstream.** `nws_get_observation_history` does so because a station's observation history has no bounded collection to fetch (NWS keeps ~7 days, and a busy station reports every 5 minutes). It mints its own keyset cursor with `encodeCursor`/`decodeCursor` from `@cyanheads/mcp-ts-core/utils` — the generic pair `paginateArray` builds on, not the storage layer's — carrying the first page's `start` and applied `limit` with the oldest returned timestamp as the next `end`; NWS's own `pagination.next` never reaches input or output. Each request asks NWS for one record past the page, so `nextCursor` appears only when that extra record comes back (a window holding exactly `limit` observations ends with no cursor), no `totalCount` is reported (NWS gives none for a window), and a cursor this tool did not mint fails as `-32602 InvalidParams` (`invalid_cursor`) before any request. A windowed `nws_search_alerts` (`start` and/or `end`, `GET /alerts`) pages upstream because a window is not a bounded collection to fetch whole. Its keyset cursor carries the query, the oldest returned `sent`, and the message IDs already returned at that instant, grouped by message hash. NWS orders a window by `sent` alone and reorders messages that share an instant between requests, and its own `cursor` drops those, so each request sends the keyset instant as `end` with a `limit` of the carried IDs plus the page plus one (never above 500) and drops the IDs already returned. `nextCursor` appears only when the extra message comes back, so a window holding exactly `limit` messages ends with no cursor, and no `totalCount` is reported. A window token without its keyset, a keyset without a window, or an offset token sent with `start`/`end` fails as `invalid_cursor` before any request; an active search still takes `{ offset, limit, filters }` tokens. On `nws_find_stations`, `nws_search_alerts`, and `nws_get_observation_history`, a first-page `limit` past the page cap is served as the cap rather than rejected and disclosed through `requestedLimit`/`effectiveLimit` enrichment (`clampPageLimit` in `src/mcp-server/tools/page-limit.ts`); the schema sets no `.max()`, since the clamp already serves every larger value as the cap.
+- **Hourly = 156 periods:** Handler windows returned periods to the page's `limit` (default 48, at most 156) so `structuredContent` and `content[]` share the same bounded set; pre-page total + truncation notice surfaced via enrichment.
+- **Paging is local windowing, with two upstream exceptions.** `nws_get_forecast`, `nws_find_stations`, and `nws_search_alerts` (the active alerts) each fetch their whole collection, then window it locally. Each takes an opaque `cursor` input and surfaces `nextCursor` as enrichment, **omitted** on the last page per the MCP spec, so the Zod field is `.optional()` and never `.nullable()`. `nws_find_stations` windows with `paginateArray` from `@cyanheads/mcp-ts-core/utils` (the generic pagination utility — not the tenant-scoped, signed `encodeCursor`/`decodeCursor` pair in the storage layer). `paginateArray` re-mints `{ offset, limit }` only, so the two tools whose query a call can change mint their own token with the generic `encodeCursor`/`decodeCursor` pair it builds on: `nws_search_alerts` carries the normalized filters (`area`, `point`, `zone`, `region_type`, `region`, `event`, `severity`, `urgency`, `certainty`, `message_type`, `status`, `start`, `end`), and `nws_get_forecast` carries its mode (daily or hourly), each beside `offset` and `limit`. Both decode the token before any NWS request. On a continued page the carried query governs and the matching inputs are ignored, as `limit` is; a token without it (`{ offset, limit }`, the earlier shape) still decodes and takes its query from the inputs. A token that does not decode, carries a non-integer `offset` or `limit`, or carries filters that fail the input checks (alerts) or a non-boolean mode (forecast) fails as `-32602 InvalidParams` (`invalid_cursor`); `nws_find_stations` decodes its token before its station lookup, and `paginateArray` holds a continued page to the cap; all three tools treat a blank cursor as unset. Leave it; do not convert it to a declared `errors[]` reason. Nothing caches the fetched collection (only `/points` grid resolution, 1h), so pages are contiguous within one response and **not** across separate calls: never document or promise a cross-call no-gap/no-overlap guarantee, least of all for the active alerts. **The exceptions page upstream.** `nws_get_observation_history` does so because a station's observation history has no bounded collection to fetch (NWS keeps ~7 days, and a busy station reports every 5 minutes). It mints its own keyset cursor with `encodeCursor`/`decodeCursor` from `@cyanheads/mcp-ts-core/utils` — the generic pair `paginateArray` builds on, not the storage layer's — carrying the first page's `start` and applied `limit` with the oldest returned timestamp as the next `end`; NWS's own `pagination.next` never reaches input or output. Each request asks NWS for one record past the page, so `nextCursor` appears only when that extra record comes back (a window holding exactly `limit` observations ends with no cursor), no `totalCount` is reported (NWS gives none for a window), and a cursor this tool did not mint fails as `-32602 InvalidParams` (`invalid_cursor`) before any request. A windowed `nws_search_alerts` (`start` and/or `end`, `GET /alerts`) pages upstream because a window is not a bounded collection to fetch whole. Its keyset cursor carries the query, the oldest returned `sent`, and the message IDs already returned at that instant, grouped by message hash. NWS orders a window by `sent` alone and reorders messages that share an instant between requests, and its own `cursor` drops those, so each request sends the keyset instant as `end` with a `limit` of the carried IDs plus the page plus one and drops the IDs already returned; the page is `min(limit, 499 − carried IDs)`, which keeps that request within NWS's 500. `nextCursor` appears only when the extra message comes back, so a window holding exactly `limit` messages ends with no cursor, and no `totalCount` is reported; a walk that has returned more than 498 messages at the instant it resumes from ends with a notice and no cursor. A window token without its keyset, a keyset without a window, or an offset token sent with `start`/`end` fails as `invalid_cursor` before any request; an active search still takes `{ offset, limit, filters }` tokens. On all four paged tools, a first-page `limit` past the page cap is served as the cap and disclosed through `requestedLimit`/`effectiveLimit` enrichment (`clampPageLimit` in `src/mcp-server/tools/page-limit.ts`). The caps sit at what one NWS request serves: 156 periods (the whole hourly feed), 499 alerts, 499 observations, 500 stations; response size is the caller's `limit`, never a smaller cap or byte budget. `pageLimitInput` builds each `limit` input and follows `NWS_CLAMP_LIMITS`: on (the default) the schema keeps the safe-integer maximum so the clamp serves every larger value; off, the cap is the advertised `maximum` and a larger `limit` fails as `-32602 invalid_arguments`.
 
 ### Tools (10)
 
 | Tool | Purpose |
 |:-----|:--------|
-| `nws_get_forecast` | 7-day or hourly forecast for coordinates (resolves grid internally) |
+| `nws_get_forecast` | 7-day or hourly forecast for coordinates (resolves grid internally); optional native precipitation amounts and per-period peak wind gusts from the grid |
 | `nws_search_alerts` | Active weather alerts, or the alert messages issued in a `start`/`end` window within the last 7 days, filtered by area, point, zone, event, severity, message type |
 | `nws_get_alert` | Fetch one alert message by ID (`/alerts/{id}`), including superseded messages |
 | `nws_get_alert_counts` | National active-alert counts per state/territory or marine area and per marine region (no input) |
-| `nws_get_observations` | Current conditions from nearest station (by coordinates or station ID) |
+| `nws_get_observations` | Current conditions from nearest station (by coordinates or station ID), with the station's raw report, elevation, and distance |
 | `nws_get_observation_history` | A station's recent observations, newest first, paged upstream by time window |
 | `nws_find_stations` | Discover nearby observation stations sorted by proximity |
 | `nws_list_alert_types` | List all valid alert event type names (for `event` filter discovery) |
-| `nws_get_office_discussion` | Latest narrative product (AFD/HWO/ZFP/SPS/FWF) from a Weather Forecast Office |
-| `nws_get_zone_forecast` | Text forecast periods for an NWS forecast zone |
+| `nws_get_office_discussion` | Latest narrative product (AFD/HWO/ZFP/SPS/FWF, or a marine CWF/NSH/GLF/OFF) from a Weather Forecast Office or marine forecast center |
+| `nws_get_zone_forecast` | Text forecast periods for an NWS forecast zone, checked against its source product's expiry |
 
 ### Resources (2)
 
@@ -90,6 +90,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { paginateArray } from '@cyanheads/mcp-ts-core/utils';
 import { getNwsService } from '@/services/nws/nws-service.js';
+import { clampPageLimit, pageLimitInput } from '../page-limit.js';
 
 export const findStationsTool = tool('nws_find_stations', {
   description: 'Find weather observation stations near a location.',
@@ -97,7 +98,8 @@ export const findStationsTool = tool('nws_find_stations', {
   input: z.object({
     latitude: z.number().min(-90).max(90).describe('Center latitude for proximity search.'),
     longitude: z.number().min(-180).max(180).describe('Center longitude for proximity search.'),
-    limit: z.number().int().min(1).default(10).describe('Stations per page (a page holds at most 50; a larger limit is served as 50).'),
+    // Describes itself (default, cap, over-cap behavior); the advertised maximum follows NWS_CLAMP_LIMITS.
+    limit: pageLimitInput({ cap: 500, defaultLimit: 10, subject: 'Stations per page', guidance: 'Pass the returned nextCursor as cursor to reach the rest.' }),
     cursor: z.string().optional().describe("Continuation token from a previous response's nextCursor."),
   }),
   output: z.object({
@@ -110,9 +112,14 @@ export const findStationsTool = tool('nws_find_stations', {
   }),
 
   async handler(input, ctx) {
-    // The service returns every nearby station; the tool windows it.
+    // The service returns every nearby station; the tool windows it. A cursor carries its own
+    // page size, so only a first page's limit is served at the cap. `clampPageLimit` also returns
+    // the requestedLimit/effectiveLimit enrichment and notice (`clamp`).
     const result = await getNwsService().findStations(input.latitude, input.longitude, ctx);
-    const page = paginateArray([...result.stations], input.cursor, input.limit, 50, ctx);
+    const effectiveLimit = input.cursor
+      ? input.limit
+      : clampPageLimit(input.limit, 500, 'nws_find_stations', ctx).effectiveLimit;
+    const page = paginateArray([...result.stations], input.cursor, effectiveLimit, 500, ctx);
     return { stations: page.items.map((s) => ({ /* ... */ })) };
   },
 
@@ -172,19 +179,26 @@ const ServerConfigSchema = z.object({
     .string()
     .default('(nws-weather-mcp-server, github.com/cyanheads/nws-weather-mcp-server)')
     .describe('User-Agent header for NWS API requests. Required by the API — 403 without it.'),
+  clampLimits: z
+    .stringbool()
+    .default(true)
+    .describe(
+      "Serve a first-page limit past a tool's page cap as the cap and disclose it. False advertises each cap as the limit schema's maximum and rejects a larger limit as invalid arguments.",
+    ),
 });
 let _config: z.infer<typeof ServerConfigSchema> | undefined;
 export function getServerConfig() {
   _config ??= parseEnvConfig(ServerConfigSchema, {
     userAgent: 'NWS_USER_AGENT',
+    clampLimits: 'NWS_CLAMP_LIMITS',
   });
   return _config;
 }
 ```
 
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`NWS_USER_AGENT`) not the path (`userAgent`). Throws `ConfigurationError`, which the framework prints as a clean startup banner. `setup()` calls `getServerConfig()` so an invalid value fails startup with that banner, before any transport binds, rather than failing every tool call after the server reports ready.
+`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`NWS_USER_AGENT`) not the path (`userAgent`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead. `setup()` calls `getServerConfig()` so an invalid value fails startup with that banner, before any transport binds, rather than failing every tool call after the server reports ready.
 
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false/1/0/yes/no/on/off` and rejects anything else, so `=false` actually disables.
+For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
 
 ### Server identity and instructions
 
@@ -236,7 +250,7 @@ Handlers receive a unified `ctx` object. Key properties:
 
 Handlers throw — the framework catches, classifies, and formats.
 
-**Recommended: typed error contract.** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` on `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos at compile time, `data.reason` is auto-populated for observability, linter enforces conformance against the handler body. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it — lint-only metadata, nothing at runtime reads it. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
+**Recommended: typed error contract.** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` on `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos at compile time, `data.reason` is auto-populated for observability, linter enforces conformance against the handler body. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. A declared `retryable` reaches the same failures the same way, as `data.retryable`, unless the throw sets its own. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it — lint-only metadata, nothing at runtime reads it. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
 
 Most NWS failure reasons are raised by `NwsService` on behalf of the tool that declares them:
 
@@ -275,7 +289,7 @@ throw new Error('Item not found');           // → NotFound
 throw new Error('Invalid query format');     // → ValidationError
 
 // McpError — when no factory exists for the code
-import { McpError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 throw new McpError(JsonRpcErrorCode.InitializationFailed, 'Connection failed', { pool: 'primary' });
 ```
 
@@ -294,14 +308,16 @@ src/
     nws/
       nws-service.ts                    # NWS API client (init/accessor pattern)
       interior-point.ts                 # Point inside a zone from its GeoJSON geometry
+      marine-products.ts                # Marine zone → CWF/NSH/GLF/OFF product type and location codes, and the recovery hint naming the call
       product-sections.ts               # Split a narrative product into AFD sections / UGC zone segments
+      wind-gust.ts                      # Forecast grid windGust layer: interval grammar, unit check, peak gust per period
       types.ts                          # NWS API response types
   mcp-server/
     tools/
       alert-output.ts                   # Per-alert output schema and markdown block shared by the alert tools
       date-time.ts                      # ISO 8601 date-time grammar and calendar-checked parse shared by the time-window inputs
       format-utils.ts                   # Shared format() helpers
-      page-limit.ts                     # Page-cap clamp, notice composition, and invalid-cursor rejection for paged tools
+      page-limit.ts                     # `limit` input (cap follows NWS_CLAMP_LIMITS), page-cap clamp, notice composition, and invalid-cursor rejection for paged tools
       unset-if-blank.ts                 # Blank or whitespace-only optional string → unset
       definitions/
         [tool-name].tool.ts             # Tool definitions
@@ -471,7 +487,7 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 ```ts
 // Framework — z is re-exported, no separate zod import needed
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { McpError, JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 // Cursor pagination over an in-memory array — the generic utility, not the
 // storage layer's same-named tenant-scoped pair.
 import { paginateArray } from '@cyanheads/mcp-ts-core/utils';

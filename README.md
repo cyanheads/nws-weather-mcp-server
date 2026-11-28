@@ -43,8 +43,8 @@ Real-time US weather from the National Weather Service: forecasts, active and re
 | `nws_get_observation_history` | A station's recent observations, newest first, paged back through the ~7 days NWS keeps. |
 | `nws_find_stations` | Nearby observation stations sorted by distance with bearing. |
 | `nws_list_alert_types` | All valid alert event type names for filter discovery. |
-| `nws_get_office_discussion` | Latest narrative product (AFD, HWO, ZFP, SPS, FWF) from a Weather Forecast Office; a product too large to inline comes back as a section outline. |
-| `nws_get_zone_forecast` | Text forecast periods for an NWS forecast zone. |
+| `nws_get_office_discussion` | Latest narrative product (AFD, HWO, ZFP, SPS, FWF, or a marine CWF, NSH, GLF, OFF) from a Weather Forecast Office or marine forecast center; a product too large to inline comes back as a section outline. |
+| `nws_get_zone_forecast` | Text forecast periods for an NWS forecast zone, checked against its source product's expiry. |
 
 ### Resources
 
@@ -59,12 +59,15 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 ### `nws_get_forecast` <sub>tool</sub>
 
-- `latitude` + `longitude`; returns 14 named 12-hour periods (~7 days) by default, or with `hourly: true` one-hour periods with dewpoint and humidity, 48 per page of the ~156 upstream
-- `nextCursor` carries its mode, so an hourly walk continues hourly without resending `hourly: true`
+- `latitude` + `longitude`; returns 14 named 12-hour periods (~7 days) by default, or with `hourly: true` one-hour periods with dewpoint and humidity (~156 over 7 days, paged by `limit`)
+- `limit` (default 48, at most 156) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`
+- `nextCursor` carries its mode and page size, so an hourly walk continues hourly without resending `hourly: true`
+- `include_gusts: true` adds each period's peak wind gust as `windGustKmh`, read from the NWS grid's `windGust` layer: the highest gust among the grid intervals overlapping the period, so a 12-hour period reports its peak, not the gust at every hour in it. `null` when no interval has a value; unavailable gusts are explained in `notice` and leave the forecast intact. Applies per call, including cursor pages, and shares one grid request with `include_amounts`
+- `location` names the nearest named place NWS gives for the point, with `distanceFromCityKm` and `bearingFromCity` from that place to the point, and `gridElevationM`, the elevation of the forecast grid cell the periods describe
 - `include_amounts: true` adds every native `quantitativePrecipitation`, `snowfallAmount`, and `iceAccumulation` interval as `precipitationAmounts` (`layer`, `uom`, `values` with `validTime` and `value`), plus the separate `amountsUpdateTime`. Default false; resend it on any cursor page that needs amounts. Interval strings, units, zeroes, and nulls stay unchanged. Missing layers and unavailable amounts are explained in `notice`; present empty layers carry `values: []`. Absent units or update time are null. An unavailable amount feed leaves the main forecast available.
 - Returns `updateTime`, when the grid's forecast data was last updated, beside `generatedAt`; a `notice` flags a grid not updated in more than 24 hours
 - Returns the `forecastZone` and `county` zone codes for chaining into `nws_search_alerts`
-- Marine coordinates fail with `marine_forecast_unsupported`, whose recovery sends a coastal zone starting AMZ, ANZ, GMZ, PHZ, or PZZ to `nws_get_zone_forecast` for its text forecast of wind and seas (Great Lakes, most Alaska, Guam, American Samoa, and offshore zones have none), and land points NWS serves no forecast grid for fail with `no_forecast_grid`
+- Marine coordinates fail with `marine_forecast_unsupported`, whose recovery sends the marine zone to `nws_get_zone_forecast` for its text forecast of wind and seas (for a zone with no zone forecast, that error names the `nws_get_office_discussion` call that returns its marine product segment), and land points NWS serves no forecast grid for fail with `no_forecast_grid`
 
 ---
 
@@ -73,7 +76,7 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 - At most one location filter (`area`, `point`, `zone`, `region_type`, or `region`), or none for a national search; `event` matches case-insensitively and partially; `status` defaults to `Actual` (also `Exercise`, `System`, `Test`, `Draft`); `message_type` (`Alert`, `Update`, `Cancel`) filters active and windowed searches alike
 - `start` and/or `end` (ISO 8601 date-times with seconds and an offset, read as in `nws_get_observation_history`; either alone, or equal to each other) switch to window mode: every alert message issued in the window, updates and cancellations included, newest first, for questions like whether a place was under a warning at a past time. Both ends are inclusive and bound when a message was sent, not when its hazard was in effect, so a warning issued before `start` is missed even while still in effect. NWS keeps messages for 7 days; a window reaching past that says so in `notice`. Malformed or calendar-invalid values, or `start` after `end`, fail with `invalid_time_window`
 - A windowed search reports `shown` without `totalCount`, since NWS gives no total; `event` still matches partially, and a term matching no event type returns no alerts with a `notice`
-- `limit` (default 25) is capped at 25; a larger limit is served as 25 and reported through `requestedLimit`/`effectiveLimit`
+- `limit` (default 25, at most 499) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`. An active search's `totalCount` still reports every distinct match, so a small limit gives a digest of a broad search
 - `nextCursor` carries the query's filters, window, and page size, so pass it back as `cursor` on its own; filters sent with it are ignored. A windowed walk returns each message once, however many share an issuance time
 - Each `affectedZones` entry carries its zone `type` (`forecast`/`county`/`fire`); `references` lists superseded messages newest first by `sent`; a `point` outside NWS coverage fails with `invalid_point`
 - Each alert carries `office` (the issuing office code for `nws_get_office_discussion`, e.g. `RIW`), raw `vtec` strings, the `nwsHeadline`, and `hazard` tags such as `maxHailSize` and `maxWindGust`, verbatim
@@ -99,21 +102,23 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 - Look up by coordinates (resolves nearest station) or `station_id` directly
 - `barometricPressurePa` is the altimeter setting (METAR A group; other networks such as CWOP fill it with their own reading); `seaLevelPressurePa` is the sea-level pressure from an hourly METAR's `SLP` remark, `null` on 5-minute records and whenever NWS sends none. They differ by several hPa at high-elevation stations, and each renders on its own line (`Altimeter`, `Sea-Level Pressure`)
 - Dual-unit display on every measurement (F/C, mph/km/h, inHg/hPa, mi/km, in/mm), temperatures to one decimal; 1-, 3-, and 6-hour precipitation amounts from hourly reports, with `0` a trace and `null` no amount reported; observations older than 2 hours carry a staleness notice, and a separate warning flags a station with most measurements unavailable
+- `rawMessage` is the station's raw report exactly as NWS received it (a METAR on airport stations), `""` when NWS sends none, and can carry values NWS left undecoded; the limited-data warning points to it when it is present
+- `stationElevationM` is the serving station's elevation, and `stationDistanceKm` its distance from the requested point (only when the station was resolved from coordinates), so a reading from a station far above or below the place of interest is not read as conditions there
 
 ---
 
 ### `nws_get_observation_history` <sub>tool</sub>
 
 - `station_id` (from `nws_find_stations`); optional `start` (inclusive) and `end` (exclusive) as ISO 8601 date-times with seconds and an offset (lowercase `t`/`z` and an offset without its colon, `+0000`, also read); newest first, back through the ~7 days NWS keeps
-- `limit` (default 24) is capped at 100; a larger limit is served as 100 and reported through `requestedLimit`/`effectiveLimit`
-- Each observation carries the `nws_get_observations` measurement fields, altimeter (`barometricPressurePa`) and sea-level pressure (`seaLevelPressurePa`, hourly records only) included and rendered as separate table columns, `null` where the station reported nothing; an unknown station fails with `station_not_found`, and a malformed window or a `start` not before `end` with `invalid_time_window`
+- `limit` (default 24, at most 499) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`
+- Each observation carries the `nws_get_observations` measurement fields, altimeter (`barometricPressurePa`) and sea-level pressure (`seaLevelPressurePa`, hourly records only) included and rendered as separate table columns, `null` where the station reported nothing, plus the station's `rawMessage` (a `Raw Report` column); an unknown station fails with `station_not_found`, and a malformed window or a `start` not before `end` with `invalid_time_window`
 - `nextCursor` appears only when older observations remain; there is no `totalCount`, since NWS reports none for a window
 
 ---
 
 ### `nws_find_stations` <sub>tool</sub>
 
-- `latitude` + `longitude`; optional `limit` (default 10) is capped at 50; a larger limit is served as 50 and reported through `requestedLimit`/`effectiveLimit`
+- `latitude` + `longitude`; optional `limit` (default 10, at most 500) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`, and `totalCount` still reports every station near the point
 - Nearest first; each result carries the station ID for `nws_get_observations`, distance (km), bearing, zone codes, elevation, and time zone
 
 ---
@@ -127,9 +132,9 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 ### `nws_get_office_discussion` <sub>tool</sub>
 
-- `office`: usually the 3-letter WFO code (e.g., "SEW" for Seattle) returned as the `office` field by `nws_get_forecast`; `product_type`: `AFD` (default), `HWO`, `ZFP`, `SPS`, or `FWF` (Fire Weather Planning Forecast)
+- `office`: usually the 3-letter WFO code (e.g., "SEW" for Seattle) returned as the `office` field by `nws_get_forecast`; `product_type`: `AFD` (default), `HWO`, `ZFP`, `SPS`, `FWF` (Fire Weather Planning Forecast), or a marine text forecast with one segment per marine zone: `CWF` (Coastal Waters), `NSH` (Nearshore, Great Lakes), `GLF` (Great Lakes Open Lakes), `OFF` (Offshore). Marine products are filed under their own location codes: lake codes (`LS`, `LM`, …) for GLF, marine center codes (e.g., `NT4`) for OFF, and some area codes (e.g., `PPG`) for CWF
 - Returns `productText` plus `issuanceTime`, `issuingOffice`, `productName`, `productCode`, `wmoCollectiveId`; `content[]` carries the product text in a `text` code block, so fixed-width tables keep their columns; an unknown office, or one with no current product of the requested type, fails with `no_products`
-- A product too large to inline (most ZFPs and FWFs) returns an `outline` of its sections instead of `productText`; pass `sections` (AFD section names, or zone codes for ZFP/HWO/SPS/FWF) to get the matching sections, and an unknown name fails with `unknown_section`
+- A product too large to inline (most ZFPs and FWFs) returns an `outline` of its sections instead of `productText`; pass `sections` (AFD section names, or zone codes for every other type) to get the matching sections, and an unknown name fails with `unknown_section`; a marine zone's forecast is its segment of a CWF, NSH, GLF, or OFF
 - The newest product on file can be past its expiry: when every zone segment the response carries has passed the expiry in its UGC line (only the selected segments with `sections`), a `notice` names that time and says the product is no longer in effect. An SPS usually is, and its notice points to `nws_search_alerts` with event "Special Weather Statement" for statements in effect now; AFD carries no expiry
 - An alert zone typed `fire` gets its forecast from the FWF: `office` from the alert's `office` field, `product_type: "FWF"`, `sections: [<zone code>]`
 
@@ -139,7 +144,8 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 - `zone_id`: forecast zone code (e.g., "WAZ315") — returned by `nws_get_forecast` (`forecastZone`), `nws_find_stations` (`forecastZone` column), and `nws_search_alerts` (the `code` of an `affectedZones` entry with `type: "forecast"`)
 - Returns named periods (e.g., "Today", "Tonight", "Monday") with narrative text from local forecasters, and `updated`, the issuance time of the product it comes from; when NWS sends it 12 hours off (it reads a midnight-hour `12xx AM` header as noon; a noon-hour header it reads correctly), the value is corrected and `notice` names NWS's value, and a time later than the response that cannot be corrected is returned as sent with a `notice`
-- County (`XXC###`) and unknown zone codes fail with `zone_not_found`, and so do most fire zone codes, whose forecast is their segment of the office FWF on `nws_get_office_discussion`; a fire code that is also a public zone code returns the public zone's forecast; marine zones with no text forecast fail with `marine_forecast_unsupported` (coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually have one; Great Lakes, most Alaska, Guam, American Samoa, and offshore zones have none), and land zones with none with `zone_forecast_unavailable`
+- County (`XXC###`) and unknown zone codes fail with `zone_not_found`, and so do most fire zone codes, whose forecast is their segment of the office FWF on `nws_get_office_discussion`; a fire code that is also a public zone code returns the public zone's forecast; marine zones NWS serves no zone forecast for fail with `marine_forecast_unsupported` (coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually have one; for Great Lakes, most Alaska, Guam, American Samoa, and offshore zones the error names the `nws_get_office_discussion` call, with product type and location code, that returns the zone's segment of a CWF, NSH, GLF, or OFF), and land zones with none with `zone_forecast_unavailable`
+- Each forecast is checked against the newest ZFP (CWF for a coastal zone) on file for the zone's office: when that product has expired for the zone, `notice` names it and its expiry time, since the first periods may already have elapsed; when the check cannot answer, `notice` says why and the forecast is still returned
 
 ---
 
@@ -201,6 +207,7 @@ For other clients, add this to the MCP config file:
 | Variable | Description | Default |
 |:---------|:------------|:--------|
 | `NWS_USER_AGENT` | User-Agent for NWS API requests. The API requires this header. | `(nws-weather-mcp-server, ...)` |
+| `NWS_CLAMP_LIMITS` | Serve a `limit` past a tool's page cap as the cap and report it. `false` advertises each cap as the schema maximum and rejects a larger `limit`. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | Port for HTTP server. | `3010` |
 | `MCP_HTTP_HOST` | Hostname for HTTP server. | `127.0.0.1` |

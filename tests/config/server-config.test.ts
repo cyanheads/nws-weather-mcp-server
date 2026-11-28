@@ -52,4 +52,46 @@ describe('server-config', () => {
     const { getServerConfig } = await import('@/config/server-config.js');
     expect(getServerConfig().userAgent).toBe(value);
   });
+
+  describe('NWS_CLAMP_LIMITS', () => {
+    it('clamps limits when the variable is not set', async () => {
+      delete process.env.NWS_CLAMP_LIMITS;
+      const { getServerConfig } = await import('@/config/server-config.js');
+      expect(getServerConfig().clampLimits).toBe(true);
+    });
+
+    it.each(['', `\${NWS_CLAMP_LIMITS}`, `\${user_config.nws_clamp_limits}`])(
+      'clamps limits when the host supplies %j',
+      async (value) => {
+        vi.stubEnv('NWS_CLAMP_LIMITS', value);
+        const { getServerConfig } = await import('@/config/server-config.js');
+        expect(getServerConfig().clampLimits).toBe(true);
+      },
+    );
+
+    it.each([
+      ['false', false],
+      ['0', false],
+      ['off', false],
+      ['FALSE', false],
+      ['true', true],
+      ['1', true],
+      ['yes', true],
+    ])('reads %j as %s', async (value, expected) => {
+      vi.stubEnv('NWS_CLAMP_LIMITS', value);
+      const { getServerConfig } = await import('@/config/server-config.js');
+      expect(getServerConfig().clampLimits).toBe(expected);
+    });
+
+    it('fails with a ConfigurationError naming the variable for a value that is not a boolean', async () => {
+      vi.stubEnv('NWS_CLAMP_LIMITS', 'maybe');
+      const { getServerConfig } = await import('@/config/server-config.js');
+      expect(() => getServerConfig()).toThrow(
+        expect.objectContaining({
+          code: -32008,
+          message: expect.stringContaining('NWS_CLAMP_LIMITS'),
+        }),
+      );
+    });
+  });
 });

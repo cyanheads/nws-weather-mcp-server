@@ -3,13 +3,16 @@
  * @module tests/tools/get-zone-forecast
  */
 
+import { readFileSync } from 'node:fs';
+import { z } from '@cyanheads/mcp-ts-core';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ZoneForecastResult } from '@/services/nws/nws-service.js';
+import type { ZoneForecastResult, ZoneSourceCheck } from '@/services/nws/nws-service.js';
 import {
   lateEveningZoneForecastResponse,
   midnightHourZoneForecastResponse,
   noonHourZoneForecastResponse,
+  zoneSourceInEffect,
 } from '../fixtures/nws-responses.js';
 
 const mockGetZoneForecast = vi.fn<() => Promise<ZoneForecastResult>>();
@@ -27,6 +30,12 @@ const { getZoneForecastTool } = await import(
  * mutable `periods` array, so one fixture serves both the service mock and `format()`.
  */
 type ZoneForecastOutput = Parameters<NonNullable<typeof getZoneForecastTool.format>>[0];
+
+/** The service result serving `output`, its source check owing no notice. */
+const served = (output: ZoneForecastOutput): ZoneForecastResult => ({
+  ...output,
+  sourceCheck: zoneSourceInEffect,
+});
 
 const zoneForecastResult: ZoneForecastOutput = {
   zoneId: 'WAZ315',
@@ -65,7 +74,7 @@ describe('nws_get_zone_forecast', () => {
   });
 
   it('returns zone forecast with periods', async () => {
-    mockGetZoneForecast.mockResolvedValueOnce(zoneForecastResult);
+    mockGetZoneForecast.mockResolvedValueOnce(served(zoneForecastResult));
 
     const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
     const input = getZoneForecastTool.input.parse({ zone_id: 'WAZ315' });
@@ -81,7 +90,7 @@ describe('nws_get_zone_forecast', () => {
   });
 
   it('sets enrichment periodCount', async () => {
-    mockGetZoneForecast.mockResolvedValueOnce(zoneForecastResult);
+    mockGetZoneForecast.mockResolvedValueOnce(served(zoneForecastResult));
 
     const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
     const input = getZoneForecastTool.input.parse({ zone_id: 'WAZ315' });
@@ -92,7 +101,7 @@ describe('nws_get_zone_forecast', () => {
   });
 
   it('uppercases zone_id before passing to service', async () => {
-    mockGetZoneForecast.mockResolvedValueOnce(zoneForecastResult);
+    mockGetZoneForecast.mockResolvedValueOnce(served(zoneForecastResult));
 
     const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });
     const input = getZoneForecastTool.input.parse({ zone_id: 'waz315' });
@@ -125,18 +134,24 @@ describe('nws_get_zone_forecast', () => {
     }
   });
 
-  it('names the marine zone families that have a text forecast and those that have none (issue #82)', () => {
+  it('names the marine zone families with a zone forecast and sends the rest to their marine product (issues #82, #86)', () => {
     const marine = getZoneForecastTool.errors!.find(
       (e) => e.reason === 'marine_forecast_unsupported',
     )!;
 
+    expect(marine.when).toBe(
+      'Zone is a marine forecast zone NWS serves no zone forecast for; its text forecast is usually a segment of a marine product (CWF, NSH, GLF, or OFF)',
+    );
     expect(marine.recovery).toBe(
-      'Use nws_search_alerts with this zone code for marine hazards, or nws_get_forecast with coordinates on nearby land for a land forecast. Coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually have a text forecast; Great Lakes, most Alaska, Guam, American Samoa, and offshore zones have none.',
+      'Call nws_get_office_discussion with sections set to this zone code: product_type "CWF" with the coastal office\'s code for coastal waters, "NSH" with the office\'s code or "GLF" with the lake code for the Great Lakes, or "OFF" with a marine center code for offshore waters; a no_products error lists the codes each type is filed under. For marine hazards, use nws_search_alerts with this zone code.',
     );
     expect(getZoneForecastTool.description).toContain(
-      'Marine zones vary by family: coastal zones on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ, e.g., "PZZ251") usually serve a text forecast of wind and seas, while Great Lakes, most Alaska, Guam, American Samoa, and offshore zones (e.g., "GMZ056") have none.',
+      'Marine zones vary by family: coastal zones on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ, e.g., "PZZ251") usually serve a text forecast of wind and seas here, while Great Lakes, most Alaska, Guam, American Samoa, and offshore zones (e.g., "GMZ056") have no zone forecast: their text forecast is usually a segment of a marine product (CWF, NSH, GLF, or OFF), and the error names the nws_get_office_discussion call that returns it.',
     );
     expect(getZoneForecastTool.description).not.toContain('many coastal zones');
+    for (const text of [marine.when, marine.recovery, getZoneForecastTool.description]) {
+      expect(text).not.toMatch(/have none|no text forecast for/);
+    }
   });
 
   it('propagates zone_not_found error for invalid zone', async () => {
@@ -186,7 +201,12 @@ describe('nws_get_zone_forecast — updated read 12 hours off (issue #78)', () =
   /** Runs the tool with the clock at `now` on a forecast whose `updated` NWS sent as `sent`. */
   const callAt = async (now: string, sent: string) => {
     vi.setSystemTime(new Date(now));
-    mockGetZoneForecast.mockResolvedValueOnce({ zoneId: 'TXZ211', updated: sent, periods });
+    mockGetZoneForecast.mockResolvedValueOnce({
+      zoneId: 'TXZ211',
+      updated: sent,
+      periods,
+      sourceCheck: zoneSourceInEffect,
+    });
     const result = await runToolContract(getZoneForecastTool, { zone_id: 'TXZ211' });
     expect(result.isError).toBeFalsy();
     return {
@@ -292,8 +312,13 @@ describe('nws_get_zone_forecast — updated read 12 hours off (issue #78)', () =
     await expectServed(now, sent, updated, moved(sent, 'back', updated));
   });
 
-  it('passes an unparseable updated through with no notice', async () => {
-    await expectServed('2026-11-11T13:40:00Z', 'not a time', 'not a time', undefined);
+  it('passes an unparseable updated through, with the expiry check left unanswered (issue #84)', async () => {
+    await expectServed(
+      '2026-11-11T13:40:00Z',
+      'not a time',
+      'not a time',
+      'Could not check whether the product this forecast comes from has expired: updated (not a time) is not a readable time.',
+    );
   });
 
   it.each(['Asia/Tokyo', 'America/Anchorage'])(
@@ -318,6 +343,7 @@ describe('nws_get_zone_forecast — updated read 12 hours off (issue #78)', () =
       zoneId: 'TXZ211',
       updated: sent,
       periods: captured,
+      sourceCheck: zoneSourceInEffect,
     });
     const result = await runToolContract(getZoneForecastTool, { zone_id: 'TXZ211' });
 
@@ -338,6 +364,7 @@ describe('nws_get_zone_forecast — updated read 12 hours off (issue #78)', () =
       zoneId: 'WYZ118',
       updated: sent,
       periods: captured,
+      sourceCheck: zoneSourceInEffect,
     });
     const result = await runToolContract(getZoneForecastTool, { zone_id: 'WYZ118' });
 
@@ -358,6 +385,7 @@ describe('nws_get_zone_forecast — updated read 12 hours off (issue #78)', () =
       zoneId: 'PAZ064',
       updated: sent,
       periods: captured,
+      sourceCheck: zoneSourceInEffect,
     });
     const result = await runToolContract(getZoneForecastTool, { zone_id: 'PAZ064' });
 
@@ -368,5 +396,179 @@ describe('nws_get_zone_forecast — updated read 12 hours off (issue #78)', () =
       periods: captured,
       periodCount: 2,
     });
+  });
+});
+
+describe('nws_get_zone_forecast — source product expiry (issue #84)', () => {
+  const periods = [{ number: 1, name: 'Today', detailedForecast: 'Mostly cloudy.' }];
+  const unchecked = (why: string) =>
+    `Could not check whether the product this forecast comes from has expired: ${why}.`;
+  /** STO's ZFP issued 21:02Z, whose CAZ121 segment expires at 00:00Z. */
+  const stoZfp: ZoneSourceCheck = {
+    status: 'read',
+    productType: 'ZFP',
+    location: 'STO',
+    issuanceTime: '2026-11-27T21:02:00+00:00',
+    expiresAt: Date.UTC(2026, 10, 28, 0, 0),
+  };
+
+  /** The tool at `now` serving CAZ121 updated `updated`, with the service's `check`. */
+  const callAt = async (
+    now: string,
+    check: ZoneSourceCheck,
+    updated = '2026-11-27T13:01:00-08:00',
+  ) => {
+    vi.setSystemTime(new Date(now));
+    mockGetZoneForecast.mockResolvedValueOnce({
+      zoneId: 'CAZ121',
+      updated,
+      periods,
+      sourceCheck: check,
+    });
+    const result = await runToolContract(getZoneForecastTool, { zone_id: 'CAZ121' });
+    expect(result.isError).toBeFalsy();
+    return {
+      structured: result.structuredContent as Record<string, unknown>,
+      text: result.content.map((block) => ('text' in block ? block.text : '')).join('\n'),
+    };
+  };
+
+  /** The notice on both surfaces, and the forecast served unchanged. */
+  const expectNotice = async (now: string, check: ZoneSourceCheck, notice: string | undefined) => {
+    const { structured, text } = await callAt(now, check);
+    expect(structured).toEqual({
+      zoneId: 'CAZ121',
+      updated: '2026-11-27T13:01:00-08:00',
+      periods,
+      periodCount: 1,
+      ...(notice === undefined ? {} : { notice }),
+    });
+    if (notice) expect(text).toContain(`> ${notice}`);
+    else expect(text).not.toContain('> ');
+  };
+
+  beforeEach(() => {
+    mockGetZoneForecast.mockReset();
+    vi.useFakeTimers({ toFake: ['Date'] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    // Past the segment's expiry: the verdict names the product, its issuance, and the expiry.
+    [
+      '2026-11-28T01:40:00Z',
+      "The newest ZFP on file for STO, issued 2026-11-27T21:02Z, expired for CAZ121 at 2026-11-28T00:00Z; this forecast's first periods may already have elapsed.",
+    ],
+    // At the expiry instant the segment is no longer in effect, as nws_get_office_discussion reads it.
+    [
+      '2026-11-28T00:00:00Z',
+      "The newest ZFP on file for STO, issued 2026-11-27T21:02Z, expired for CAZ121 at 2026-11-28T00:00Z; this forecast's first periods may already have elapsed.",
+    ],
+    ['2026-11-27T23:59:59.999Z', undefined],
+    ['2026-11-27T23:00:00Z', undefined],
+  ])('at %s owes %s', async (now, notice) => {
+    await expectNotice(now, stoZfp, notice);
+  });
+
+  it.each<[string, ZoneSourceCheck, string]>([
+    ['the record unread', { status: 'record_unread' }, 'NWS did not return the zone record'],
+    [
+      'a record with no location',
+      { status: 'unlocated' },
+      'the zone record names no ZFP or CWF location to read',
+    ],
+    [
+      'the product unread',
+      { status: 'product_unread', productType: 'CWF', location: 'SEW' },
+      'NWS did not return the newest CWF on file for SEW',
+    ],
+    [
+      'a product issued before updated',
+      { ...stoZfp, issuanceTime: '2026-11-27T18:33:00+00:00' } as ZoneSourceCheck,
+      "the newest ZFP on file for STO, issued 2026-11-27T18:33Z, predates this forecast's updated time 2026-11-27T13:01:00-08:00",
+    ],
+    [
+      'a product without the zone',
+      { ...stoZfp, expiresAt: undefined } as ZoneSourceCheck,
+      'the newest ZFP on file for STO, issued 2026-11-27T21:02Z, carries no expiry time for CAZ121',
+    ],
+  ])('discloses %s as unchecked, never expired', async (_, check, why) => {
+    // Past the expiry, so only the guard stands between these and a false "expired".
+    await expectNotice('2026-11-28T01:40:00Z', check, unchecked(why));
+  });
+
+  it('accepts a product issued at updated to the minute', async () => {
+    await expectNotice(
+      '2026-11-28T01:40:00Z',
+      { ...stoZfp, issuanceTime: '2026-11-27T21:01:00+00:00' } as ZoneSourceCheck,
+      "The newest ZFP on file for STO, issued 2026-11-27T21:01Z, expired for CAZ121 at 2026-11-28T00:00Z; this forecast's first periods may already have elapsed.",
+    );
+  });
+
+  it('compares against updated as corrected: a midnight-hour misread joins the expiry verdict in one notice', async () => {
+    // HGX's 1222 AM CST ZFP (06:22Z), which NWS sent as 12:22 PM: uncorrected, the product would predate it.
+    const check: ZoneSourceCheck = {
+      status: 'read',
+      productType: 'ZFP',
+      location: 'HGX',
+      issuanceTime: '2026-11-11T06:23:00+00:00',
+      expiresAt: Date.UTC(2026, 10, 11, 10, 0),
+    };
+    const { structured, text } = await callAt(
+      '2026-11-11T13:40:00Z',
+      check,
+      '2026-11-11T12:22:00-06:00',
+    );
+    const notice =
+      "NWS sent updated as 2026-11-11T12:22:00-06:00, 12 hours off: NWS misreads the 12 o'clock hour of the issuance time it takes updated from. Moved back 12 hours to 2026-11-11T00:22:00-06:00. The newest ZFP on file for HGX, issued 2026-11-11T06:23Z, expired for CAZ121 at 2026-11-11T10:00Z; this forecast's first periods may already have elapsed.";
+    expect(structured.updated).toBe('2026-11-11T00:22:00-06:00');
+    expect(structured.notice).toBe(notice);
+    expect(text).toContain(`> ${notice}`);
+  });
+});
+
+/**
+ * Issue #86: no tool description, recovery, instruction, or doc says marine zones "have
+ * none". The definitions load over the real service module, so this block runs last.
+ */
+describe('no caller-facing surface says marine zones "have none" (issue #86)', () => {
+  const HAVE_NONE = /have none/i;
+
+  it('holds for every tool description, advertised schema, and error when and recovery', async () => {
+    vi.doUnmock('@/services/nws/nws-service.js');
+    vi.resetModules();
+    const definitions = Object.values(await import('@/mcp-server/tools/definitions/index.js'));
+
+    expect(definitions).toHaveLength(10);
+    for (const definition of definitions) {
+      const advertised = JSON.stringify({
+        description: definition.description,
+        input: z.toJSONSchema(definition.input, { io: 'input' }),
+        output: z.toJSONSchema(definition.output),
+        errors: definition.errors,
+      });
+      expect(advertised, definition.name).not.toMatch(HAVE_NONE);
+    }
+  });
+
+  it.each([
+    // The server instructions, and the service code that writes the marine errors and hints.
+    'src/index.ts',
+    'src/services/nws/nws-service.ts',
+    'src/services/nws/marine-products.ts',
+    'README.md',
+    'docs/design.md',
+    'CLAUDE.md',
+    'AGENTS.md',
+    'skills/nws-weather-guide/SKILL.md',
+    '.codex-plugin/plugin.json',
+    '.claude-plugin/plugin.json',
+    'server.json',
+    'manifest.json',
+  ])('holds for %s', (path) => {
+    expect(readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')).not.toMatch(HAVE_NONE);
   });
 });

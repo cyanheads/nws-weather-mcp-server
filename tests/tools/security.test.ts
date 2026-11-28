@@ -3,13 +3,15 @@
  * @module tests/tools/security
  */
 
-import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { zoneSourceInEffect } from '../fixtures/nws-responses.js';
 
 // ---- service mock setup ----
 const mockGetForecast = vi.fn();
 const mockSearchAlerts = vi.fn();
 const mockGetObservation = vi.fn();
+const mockGetObservationHistory = vi.fn();
 const mockFindStations = vi.fn();
 const mockListAlertTypes = vi.fn();
 const mockGetOfficeDiscussion = vi.fn();
@@ -20,6 +22,7 @@ vi.mock('@/services/nws/nws-service.js', () => ({
     getForecast: mockGetForecast,
     searchAlerts: mockSearchAlerts,
     getObservation: mockGetObservation,
+    getObservationHistory: mockGetObservationHistory,
     findStations: mockFindStations,
     listAlertTypes: mockListAlertTypes,
     getOfficeDiscussion: mockGetOfficeDiscussion,
@@ -31,6 +34,9 @@ const { getForecastTool } = await import('@/mcp-server/tools/definitions/get-for
 const { searchAlertsTool } = await import('@/mcp-server/tools/definitions/search-alerts.tool.js');
 const { getObservationsTool } = await import(
   '@/mcp-server/tools/definitions/get-observations.tool.js'
+);
+const { getObservationHistoryTool } = await import(
+  '@/mcp-server/tools/definitions/get-observation-history.tool.js'
 );
 const { findStationsTool } = await import('@/mcp-server/tools/definitions/find-stations.tool.js');
 const { getOfficeDiscussionTool } = await import(
@@ -48,6 +54,9 @@ const mockForecastResult = {
     timeZone: 'America/Chicago',
     forecastZone: 'TXZ100',
     county: 'TXC001',
+    distanceFromCityKm: null,
+    bearingFromCity: null,
+    gridElevationM: null,
   },
   forecast: {
     generatedAt: '2026-04-03T12:00:00Z',
@@ -78,11 +87,58 @@ const mockObsResult = {
     precipitationLast3Hours: { value: null, unitCode: 'wmoUnit:mm' },
     precipitationLast6Hours: { value: null, unitCode: 'wmoUnit:mm' },
     cloudLayers: [],
+    elevation: { value: 204, unitCode: 'wmoUnit:m' },
+    rawMessage: 'KORD 031151Z 18008KT 10SM CLR 20/10 A2992 RMK AO2 SLP132 T02000100',
   },
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+describe('Injection attempts — raw reports (issue #83)', () => {
+  /** A raw report built to break out: a backtick run, a cell pipe, HTML, emphasis, a heading. */
+  const HOSTILE = 'A ``B`` | <b>x</b> *x*\n# x';
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
+
+  it('nws_get_observations returns it verbatim and renders one code span on one line', async () => {
+    mockGetObservation.mockResolvedValueOnce({
+      observation: { ...mockObsResult.observation, rawMessage: HOSTILE },
+    });
+
+    const result = await runToolContract(getObservationsTool, { station_id: 'KORD' });
+
+    expect(result.structuredContent).toMatchObject({ rawMessage: HOSTILE });
+    const lines = textOf(result).split('\n');
+    expect(lines).toContain('**Raw report:** ```A ``B`` | <b>x</b> *x* # x```');
+    expect(lines.filter((line) => /^#{1,6} /.test(line))).toEqual([
+      "## Current Conditions — Chicago O'Hare (KORD)",
+    ]);
+  });
+
+  it('nws_get_observation_history returns it verbatim and keeps the row at 14 cells', async () => {
+    mockGetObservationHistory.mockResolvedValueOnce({
+      stationId: 'KORD',
+      stationName: "Chicago O'Hare",
+      timeZone: 'America/Chicago',
+      observations: [{ ...mockObsResult.observation, rawMessage: HOSTILE }],
+    });
+
+    const result = await runToolContract(getObservationHistoryTool, { station_id: 'KORD' });
+
+    expect(result.structuredContent).toMatchObject({ observations: [{ rawMessage: HOSTILE }] });
+    const text = textOf(result);
+    const [row, ...more] = text.split('\n').filter((line) => /^\| [A-Z][a-z]{2}, /.test(line));
+    expect(more).toEqual([]);
+    // A GFM row splits at each `|` no backslash precedes.
+    const cells = row!.slice(1, -1).split(/(?<!\\)\|/);
+    expect(cells).toHaveLength(14);
+    expect(cells.at(-1)!.trim()).toBe('```A ``B`` \\| <b>x</b> *x* # x```');
+    expect(text.split('\n').filter((line) => /^#{1,6} /.test(line))).toEqual([
+      "## Observation History — Chicago O'Hare (KORD)",
+    ]);
+  });
 });
 
 describe('Input validation — coordinate bounds', () => {
@@ -128,13 +184,13 @@ describe('Input validation — limit bounds', () => {
     ).toThrow();
   });
 
-  it('serves a limit past the 50-station page cap as the cap, and rejects one past the safe-integer range', async () => {
+  it('serves a limit past the 500-station page cap as the cap, and rejects one past the safe-integer range', async () => {
     expect(() =>
       findStationsTool.input.parse({ latitude: 47.6, longitude: -122.3, limit: 2 ** 53 }),
     ).toThrow();
 
     mockFindStations.mockResolvedValueOnce({
-      stations: Array.from({ length: 60 }, (_, index) => ({
+      stations: Array.from({ length: 560 }, (_, index) => ({
         stationId: `K${String(index).padStart(3, '0')}`,
         name: `Station ${index}`,
         distance: index,
@@ -154,14 +210,14 @@ describe('Input validation — limit bounds', () => {
 
     const ctx = createMockContext({ tenantId: 'test', errors: findStationsTool.errors });
     const result = await findStationsTool.handler(input, ctx);
-    expect(result.stations).toHaveLength(50);
+    expect(result.stations).toHaveLength(500);
   });
 
-  it('accepts limit = 1 and limit = 50 for nws_find_stations', () => {
+  it('accepts limit = 1 and limit = 500 for nws_find_stations', () => {
     const lo = findStationsTool.input.parse({ latitude: 47.6, longitude: -122.3, limit: 1 });
     expect(lo.limit).toBe(1);
-    const hi = findStationsTool.input.parse({ latitude: 47.6, longitude: -122.3, limit: 50 });
-    expect(hi.limit).toBe(50);
+    const hi = findStationsTool.input.parse({ latitude: 47.6, longitude: -122.3, limit: 500 });
+    expect(hi.limit).toBe(500);
   });
 });
 
@@ -243,6 +299,7 @@ describe('Injection attempts — nws_get_zone_forecast', () => {
       zoneId: 'WAZ315',
       updated: '2026-05-30T02:36:00-07:00',
       periods: [],
+      sourceCheck: zoneSourceInEffect,
     });
 
     const ctx = createMockContext({ tenantId: 'test', errors: getZoneForecastTool.errors });

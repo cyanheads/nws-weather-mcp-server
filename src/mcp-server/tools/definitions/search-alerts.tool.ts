@@ -16,21 +16,33 @@ import {
   composeNotice,
   invalidCursor,
   type PageLimit,
-  validatePageWindow,
+  pageLimitInput,
 } from '../page-limit.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
-/**
- * Upper bound on alerts per page. `/alerts/active` rejects an upstream `limit`,
- * so the service fetches and filters the whole active collection and this tool
- * windows the result; a windowed search asks `/alerts` for one page at a time.
- * Matches past the window are reachable through the `nextCursor` continuation
- * token. A larger `limit` is served up to this cap rather than rejected.
- */
-const MAX_ALERTS = 25;
-
 /** NWS's ceiling on an `/alerts` request's `limit`; a larger one is a 400. */
 const MAX_UPSTREAM_LIMIT = 500;
+
+/**
+ * Upper bound on alerts per page, for active and windowed searches alike: what one
+ * `/alerts` request serves, less the one message past the page a windowed search
+ * asks for to learn whether more remain. `/alerts/active` rejects an upstream
+ * `limit`, so the service fetches and filters the whole active collection and this
+ * tool windows the result. Matches past the page are reachable through the
+ * `nextCursor` continuation token. A larger `limit` is served up to this cap
+ * rather than rejected.
+ */
+const MAX_ALERTS = MAX_UPSTREAM_LIMIT - 1;
+
+/** Alerts per page when the caller sends no `limit`. */
+const DEFAULT_ALERTS = 25;
+
+/**
+ * The most message IDs a windowed keyset carries: one request then still has room
+ * for a page of one and the message past it. A walk that has returned more at
+ * one instant ends there, since no request can page past them.
+ */
+const MAX_CARRIED_IDS = MAX_UPSTREAM_LIMIT - 2;
 
 /**
  * NWS keeps alert messages for a rolling 7 days. Its purge runs a few minutes behind
@@ -392,16 +404,16 @@ const INVALID_CURSOR_HINT =
 
 /**
  * Decode a continuation token before any request. Fails as InvalidParams
- * (`invalid_cursor`) for a token that does not decode, carries a non-integer
- * offset or limit, or carries filters that fail the input schema or the checks
- * the filter inputs get — and for a pairing no walk could have minted: an offset
+ * (`invalid_cursor`) for a token that does not decode — `decodeCursor` refuses an
+ * `offset` that is not a non-negative safe integer and a `limit` that is not a
+ * positive one — or carries filters that fail the input schema or the checks
+ * the filter inputs get, and for a pairing no walk could have minted: an offset
  * token sent with `start` or `end` (`inputsWindowed`) or carrying a window, a
- * keyset without a window, or a keyset outside its window or past what one
- * `/alerts` request can page through.
+ * keyset without a window, or a keyset outside its window or carrying more IDs
+ * than a minted one can.
  */
 function readCursor(cursor: string, inputsWindowed: boolean, ctx: Context): Continuation {
   const { offset, limit, filters, keyset } = decodeCursor(cursor, ctx);
-  validatePageWindow(offset, limit, cursor, INVALID_CURSOR_HINT);
   const invalid = () => invalidCursor(cursor, INVALID_CURSOR_HINT);
 
   let carried: SearchFilters | undefined;
@@ -429,7 +441,7 @@ function readCursor(cursor: string, inputsWindowed: boolean, ctx: Context): Cont
     sent === undefined ||
     (startMs !== undefined && sent.epochMs < startMs) ||
     (endMs !== undefined && sent.epochMs > endMs) ||
-    seen.size + Math.min(limit, MAX_ALERTS) + 1 > MAX_UPSTREAM_LIMIT
+    seen.size > MAX_CARRIED_IDS
   ) {
     throw invalid();
   }
@@ -520,19 +532,18 @@ const searchAlertsInputSchema = z.object({
     .describe(
       'Latest issuance time to include (inclusive), in the same format as start. On its own it searches every message NWS still keeps that was issued at or before it; equal to start, it searches that one instant. Omit start and end to search active alerts.',
     ),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .default(MAX_ALERTS)
-    .describe(
-      `Maximum number of alerts to include in this page (default ${MAX_ALERTS}). A page holds at most ${MAX_ALERTS}; a larger limit is served as ${MAX_ALERTS} and reported through requestedLimit and effectiveLimit. On an active search totalCount still reports the full number of distinct matches, so a small limit returns a digest of broad or national searches without dropping the total; pass the returned nextCursor as cursor to reach the rest.`,
-    ),
+  limit: pageLimitInput({
+    cap: MAX_ALERTS,
+    defaultLimit: DEFAULT_ALERTS,
+    subject: 'Alerts per page',
+    guidance:
+      'On an active search totalCount still reports the full number of distinct matches, so a small limit returns a digest of broad or national searches without dropping the total; pass the returned nextCursor as cursor to reach the rest.',
+  }),
   cursor: z
     .string()
     .optional()
     .describe(
-      "Opaque continuation token from a previous response's nextCursor; send it on its own. Omit for the first page. It carries that query's filters, window, and page size, so the filter inputs, start, end, and limit apply to the first page only. An active search re-fetches the active-alert feed on every call, so alerts are contiguous within one response but not across calls — the active set changes continuously as alerts are issued and expire, so a continued page covers the collection as it stands at that moment. A windowed search continues from the oldest message already returned, so its pages neither repeat nor skip a message.",
+      "Opaque continuation token from a previous response's nextCursor; send it on its own. Omit for the first page. It carries that query's filters, window, and page size, so the filter inputs, start, end, and limit apply to the first page only. An active search re-fetches the active-alert feed on every call, so alerts are contiguous within one response but not across calls — the active set changes continuously as alerts are issued and expire, so a continued page covers the collection as it stands at that moment. A windowed search continues from the oldest message already returned, so its pages neither repeat nor skip a message; a continued page holds fewer than its page size, with more still remaining, when the walk has already returned many messages sent at the instant it resumes from, since one NWS request serves at most 500.",
     ),
 });
 
@@ -609,7 +620,9 @@ async function activePage(
  * holds the page, and one message more only when more remain. The response is the
  * newest messages at or before the boundary, so it holds the whole tie whenever
  * the tie is smaller than the request, and otherwise more unseen tie members than
- * a page; either way the extra message is exact.
+ * a page; either way the extra message is exact. The request never passes NWS's
+ * 500, so beside many carried IDs the page holds fewer than `limit`; the token
+ * keeps `limit`, which the next boundary instant can fill again.
  */
 async function windowPage(
   filters: SearchFilters,
@@ -646,18 +659,20 @@ async function windowPage(
   }
 
   const seen = keyset?.seen ?? new Set<string>();
+  // `readCursor` holds `seen` to MAX_CARRIED_IDS, so a page holds at least one.
+  const pageSize = Math.min(limit, MAX_UPSTREAM_LIMIT - 1 - seen.size);
   const result = await service.searchAlertWindow(
     {
       ...filters,
       event: eventTypes,
       end: keyset?.sent ?? filters.end,
-      limit: seen.size + limit + 1,
+      limit: seen.size + pageSize + 1,
     },
     ctx,
   );
   const unseen = result.alerts.filter((alert) => !seen.has(alert.id));
-  const alerts = unseen.slice(0, limit);
-  const last = unseen.length > limit ? alerts.at(-1) : undefined;
+  const alerts = unseen.slice(0, pageSize);
+  const last = unseen.length > pageSize ? alerts.at(-1) : undefined;
 
   let nextCursor: string | undefined;
   let pageNotice: string | undefined;
@@ -669,16 +684,17 @@ async function windowPage(
       .map((alert) => alert.id);
     // Offsets differ across offices, so ties compare by instant, never by string.
     const carried = keyset?.sentMs === boundaryMs ? [...seen, ...atBoundary] : atBoundary;
-    if (carried.length + limit + 1 <= MAX_UPSTREAM_LIMIT) {
+    const returning = `Returning ${alerts.length} alert message${alerts.length === 1 ? '' : 's'}, newest first`;
+    if (carried.length <= MAX_CARRIED_IDS) {
       nextCursor = encodeCursor({
         offset: 0,
         limit,
         filters,
         keyset: { sent: boundary, ids: compactIds(carried) },
       });
-      pageNotice = `Returning ${alerts.length} alert messages, newest first; older messages in this window remain. Pass nextCursor back as cursor for the next page, which picks up where this one ends; a walk returns each message once.`;
+      pageNotice = `${returning}; older messages in this window remain. Pass nextCursor back as cursor for the next page, which picks up where this one ends; a walk returns each message once.`;
     } else {
-      pageNotice = `Returning ${alerts.length} alert messages, newest first. More remain, but this walk has already returned ${carried.length} issued at ${boundary}, more than one NWS request can page past; narrow the filters, or move end to just before ${boundary}, to reach the rest.`;
+      pageNotice = `${returning}. More remain, but this walk has already returned ${carried.length} issued at ${boundary}, more than one NWS request can page past; narrow the filters, or move end to just before ${boundary}, to reach the rest.`;
     }
   } else if (alerts.length === 0) {
     pageNotice = keyset
@@ -746,7 +762,7 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     alerts: z
       .array(alertOutputSchema)
       .describe(
-        `Matching alerts for this page — on a windowed search, the alert messages issued in the window, newest first (at most the applied limit, which never exceeds ${MAX_ALERTS})`,
+        'Matching alerts for this page — on a windowed search, the alert messages issued in the window, newest first (at most the applied limit)',
       ),
     window: z
       .object({
@@ -865,7 +881,7 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     // `limit` to the cap and discloses the clamp.
     const { effectiveLimit, clamp }: PageLimit = continuation
       ? { effectiveLimit: Math.min(continuation.limit, MAX_ALERTS) }
-      : clampPageLimit(input.limit, MAX_ALERTS);
+      : clampPageLimit(input.limit, MAX_ALERTS, 'nws_search_alerts', ctx);
     const windowed = isWindowed(filters);
     const page = windowed
       ? await windowPage(filters, continuation?.keyset, effectiveLimit, ctx)

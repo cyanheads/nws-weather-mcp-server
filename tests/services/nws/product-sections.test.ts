@@ -8,6 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  latestUgcExpiry,
   type ProductPart,
   partitionProduct,
   partMatches,
@@ -221,6 +222,123 @@ describe('partitionProduct — FWF zone segments (issue #67)', () => {
   });
 });
 
+describe('partitionProduct — marine zone segments (issue #86)', () => {
+  const MARINE_FIXTURES = [
+    'alu-cwf',
+    'gum-cwf',
+    'ppg-cwf',
+    'lot-nsh',
+    'ls-glf',
+    'nt4-off',
+    'nt5-off',
+  ] as const;
+  /** Every issuance-time line of a fixture: the header's, repeated after each segment's area lines. */
+  const issuanceLines = (name: string) =>
+    new Set(
+      loadProduct(name)
+        .productText.split('\n')
+        .filter((line) => /^\d{3,4} [AP]M /.test(line))
+        .map((line) => line.trim()),
+    );
+
+  it.each([
+    ['alu-cwf', 37],
+    ['gum-cwf', 2],
+    ['ppg-cwf', 2],
+    ['lot-nsh', 2],
+    ['ls-glf', 7],
+    ['nt4-off', 12],
+    ['nt5-off', 27],
+  ])('splits %s into %i zone segments', (name, count) => {
+    expect(partitionFixture(name).parts).toHaveLength(count);
+  });
+
+  it('omits the label of a synopsis segment, whose next line is its issuance time', () => {
+    const synopsis = partitionFixture('alu-cwf').parts[0] as ProductPart;
+    expect(synopsis.name).toBe('PKZ199');
+    expect(synopsis.text.split('\n').slice(0, 2)).toEqual([
+      'PKZ199-281445-',
+      '435 PM AKST Fri Nov 27 2026',
+    ]);
+    expect(synopsis).not.toHaveProperty('label');
+    for (const [name, zone] of [
+      ['gum-cwf', 'PMZ150'],
+      ['ppg-cwf', 'PSZ100'],
+    ] as const) {
+      const part = partitionFixture(name).parts.find((entry) => entry.name === zone);
+      expect(part, zone).toBeDefined();
+      expect(part, zone).not.toHaveProperty('label');
+    }
+  });
+
+  it('keeps the area-name label of every other marine segment', () => {
+    const alu = partitionFixture('alu-cwf').parts;
+    expect(alu.find((part) => part.name === 'PKZ750')?.label).toBe(
+      'Sitkinak to Castle Cape out to 15 NM',
+    );
+    // A synopsis with an area-name line keeps it.
+    expect(partitionFixture('nt4-off').parts[0]).toMatchObject({
+      name: 'GMZ001',
+      label: 'Synopsis for the Gulf of America',
+    });
+    expect(partitionFixture('lot-nsh').parts[0]).toMatchObject({
+      name: 'LMZ740>743',
+      label: 'Winthrop Harbor to Wilmette Harbor IL',
+    });
+    // No label left on any marine segment is an issuance-time line.
+    for (const name of MARINE_FIXTURES) {
+      const times = issuanceLines(name);
+      for (const part of partitionFixture(name).parts) {
+        expect(times.has(part.label ?? ''), `${name} ${part.name}`).toBe(false);
+      }
+    }
+  });
+
+  it('keeps an area-name label on every ZFP, HWO, SPS, and FWF segment', () => {
+    for (const name of [
+      'akq-zfp',
+      'key-zfp',
+      'otx-zfp',
+      'sew-zfp',
+      'lot-hwo',
+      'oun-sps',
+      'dvn-sps',
+      'bis-fwf',
+      'riw-fwf',
+      'twc-fwf',
+    ]) {
+      const parts = partitionFixture(name).parts;
+      expect(parts.length, name).toBeGreaterThan(0);
+      for (const part of parts) expect(part.label, `${name} ${part.name}`).toMatch(/\S/);
+    }
+  });
+
+  it.each([
+    ['lot-nsh', 'LMZ742', 'LMZ740>743'],
+    ['ls-glf', 'LSZ162', 'LSZ162'],
+    ['alu-cwf', 'PKZ750', 'PKZ750'],
+    ['gum-cwf', 'PMZ153', 'PMZ151>154'],
+    ['ppg-cwf', 'PSZ157', 'PSZ152, PSZ154>159'],
+    ['nt4-off', 'GMZ040', 'GMZ040'],
+  ])('%s: %s selects the segment %s', (name, zone, segment) => {
+    const matched = partitionFixture(name).parts.filter((part) => partMatches(part, zone));
+    expect(matched.map((part) => part.name)).toEqual([segment]);
+  });
+
+  it.each(MARINE_FIXTURES)(
+    '%s: header, parts, and trailer hold every non-blank line in order',
+    (name) => {
+      const product = loadProduct(name);
+      const { header, parts, trailer } = partitionProduct(product.productText, product.productCode);
+      expect([
+        ...nonBlankLines(header),
+        ...parts.flatMap((part) => nonBlankLines(part.text)),
+        ...nonBlankLines(trailer),
+      ]).toEqual(nonBlankLines(product.productText));
+    },
+  );
+});
+
 describe('partitionProduct — UGC expiry tokens (issue #79)', () => {
   it('carries each segment’s expiry token, as issued', () => {
     expect(partitionFixture('oun-sps').parts).toEqual([
@@ -294,6 +412,60 @@ describe('ugcExpiryTime (issue #79)', () => {
       ).toBe('2026-12-01T04:00:00.000Z');
     },
   );
+});
+
+describe('latestUgcExpiry (issue #84)', () => {
+  const segment = (expiry: string | undefined): ProductPart => ({
+    name: 'WAZ001',
+    text: 'WAZ001-',
+    zones: [{ prefix: 'WAZ', from: 1, to: 1 }],
+    ...(expiry === undefined ? {} : { expiry }),
+  });
+  const iso = (ms: number | undefined) =>
+    ms === undefined ? undefined : new Date(ms).toISOString();
+
+  it.each([
+    // The latest token wins, in any order, resolved against the issuance time.
+    [['280000'], '2026-11-27T21:02:00+00:00', '2026-11-28T00:00:00.000Z'],
+    [['271400', '280000', '272300'], '2026-11-27T21:02:00+00:00', '2026-11-28T00:00:00.000Z'],
+    // A token for an earlier day resolves into the next month, past a same-month one.
+    [['302300', '010400'], '2026-11-30T22:00:00+00:00', '2026-12-01T04:00:00.000Z'],
+    // An unresolvable token or a part with none is skipped, not counted as the latest.
+    [['112400', '111200', undefined], '2026-11-11T09:00:00+00:00', '2026-11-11T12:00:00.000Z'],
+  ])('resolves the latest of %j issued %s to %s', (tokens, issuanceTime, expected) => {
+    expect(iso(latestUgcExpiry(tokens.map(segment), issuanceTime))).toBe(expected);
+  });
+
+  it.each([
+    ['no parts', [] as ProductPart[], '2026-11-27T21:02:00+00:00'],
+    ['parts with no token', [segment(undefined), segment(undefined)], '2026-11-27T21:02:00+00:00'],
+    [
+      'only unresolvable tokens',
+      [segment('002400'), segment('321200')],
+      '2026-11-27T21:02:00+00:00',
+    ],
+    ['an unreadable issuance time', [segment('280000')], 'not a time'],
+  ])('is undefined for %s', (_, parts, issuanceTime) => {
+    expect(latestUgcExpiry(parts, issuanceTime)).toBeUndefined();
+  });
+
+  it('gives an AFD no expiry', () => {
+    const product = loadProduct('box-afd');
+    const { parts } = partitionProduct(product.productText, product.productCode);
+    expect(latestUgcExpiry(parts, '2026-10-16T09:00:00+00:00')).toBeUndefined();
+  });
+
+  it.each([
+    ['sto-zfp', 'CAZ121', '2026-11-28T00:00:00.000Z'],
+    ['sew-cwf', 'PZZ135', '2026-11-28T11:30:00.000Z'],
+  ])('resolves %s segment %s to %s', (name, zone, expected) => {
+    const product = loadProduct(name) as ProductFixture & { issuanceTime: string };
+    const zoneParts = partitionProduct(product.productText, product.productCode).parts.filter(
+      (part) => partMatches(part, zone),
+    );
+    expect(zoneParts).toHaveLength(1);
+    expect(iso(latestUgcExpiry(zoneParts, product.issuanceTime))).toBe(expected);
+  });
 });
 
 describe('partMatches — AFD names', () => {

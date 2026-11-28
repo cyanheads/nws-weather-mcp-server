@@ -45,6 +45,7 @@ import {
   windowAlertMessages,
   zoneTypedAlertsResponse,
 } from '../../fixtures/nws-responses.js';
+import { fakeTimeoutSignals } from '../../helpers/fake-timeout-signals.js';
 
 const mockFetch = vi.fn<(input: string | URL | Request, init?: RequestInit) => Promise<Response>>();
 
@@ -122,6 +123,25 @@ describe('NwsService', () => {
 
       // Points fetched once, forecast fetched twice
       expect(mockFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([
+      // Four-decimal inputs go as given, though 39.7392 * 10000 is 397391.99999999994.
+      [39.7392, -104.9903, '/points/39.7392,-104.9903'],
+      [61.2181, -149.9003, '/points/61.2181,-149.9003'],
+      [47.6062, -122.3321, '/points/47.6062,-122.3321'],
+      // Past four decimals, digits are cut, never rounded.
+      [47.606299, -122.332199, '/points/47.6062,-122.3321'],
+    ])('requests /points for (%d, %d) at four decimals: %s', async (lat, lon, path) => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(jsonResponse(forecastResponse));
+
+      await service
+        .getNwsService()
+        .getForecast(lat, lon, false, createMockContext({ tenantId: 'test' }));
+
+      expect(new URL(String(mockFetch.mock.calls[0]![0])).pathname).toBe(path);
     });
 
     it('fetches hourly forecast URL when hourly=true', async () => {
@@ -675,7 +695,8 @@ describe('NwsService', () => {
 
       it.each([
         ['a malformed token', 'not-a-real-cursor'],
-        ['a fractional offset', encodeCursor({ offset: 1.5, limit: 3 })],
+        // `encodeCursor` refuses this window, so the token is built raw.
+        ['a fractional offset', Buffer.from('{"offset":1.5,"limit":3}').toString('base64url')],
         [
           'carried filters that fail the area check',
           encodeCursor({ offset: 3, limit: 3, filters: { area: 'ZZ' } }),
@@ -900,14 +921,15 @@ describe('NwsService', () => {
         const pages = await walk({ ...WINDOW });
 
         // A token carries the IDs returned at the tie, and the next request asks for
-        // those plus a page plus one: past 474 carried, that is more than 500.
-        expect(pages.map((page) => page.alerts.length)).toEqual(Array(19).fill(25));
-        expect(new Set(idsOf(pages)).size).toBe(475);
+        // those plus a page plus one, so a page shrinks to fit 500: at 475 carried the
+        // 20th page holds 24, and at 499 carried no request can page past the tie.
+        expect(pages.map((page) => page.alerts.length)).toEqual([...Array(19).fill(25), 24]);
+        expect(new Set(idsOf(pages)).size).toBe(499);
         expect(pages.at(-1)!.nextCursor).toBeUndefined();
-        expect(pages.at(-1)!.notice).toContain('475');
+        expect(pages.at(-1)!.notice).toContain('already returned 499 issued at');
         const limits = windowParams(requests).map(([, , limit]) => Number(limit));
-        expect(limits).toHaveLength(19);
-        expect(Math.max(...limits)).toBe(476);
+        expect(limits).toHaveLength(20);
+        expect(Math.max(...limits)).toBe(500);
         expect(windowParams(requests).some(([, , , cursor]) => cursor)).toBe(false);
       });
 
@@ -1476,6 +1498,152 @@ describe('NwsService', () => {
       expect(observation.barometricPressure.value).toBe(101325);
     });
 
+    it('returns the raw report verbatim and the record elevation, with no distance by station ID (issues #83, #87)', async () => {
+      /**
+       * PHNL 2026-11-28T00:53Z: NWS left temperature, dewpoint, wind, and the altimeter
+       * undecoded while the raw report carries them. A double space, a trailing space,
+       * and a line break are what a trim or whitespace collapse would change.
+       */
+      const raw =
+        'PHNL 280053Z 03011G20KT 10SM FEW025 SCT045 BKN060 24/13 A3003 RMK AO2  SLP169 T02440128 \n';
+      mockFetch.mockResolvedValueOnce(jsonResponse(stationInfoResponse)).mockResolvedValueOnce(
+        jsonResponse({
+          properties: {
+            ...observationResponse.properties,
+            rawMessage: raw,
+            elevation: { unitCode: 'wmoUnit:m', value: 5 },
+            temperature: { unitCode: 'wmoUnit:degC', value: null, qualityControl: 'Z' },
+          },
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const result = await service.getNwsService().getObservation({ stationId: 'PHNL' }, ctx);
+
+      expect(result.observation.rawMessage).toBe(raw);
+      expect(result.observation.elevation).toEqual({ unitCode: 'wmoUnit:m', value: 5 });
+      expect(result.observation.temperature.value).toBeNull();
+      expect(result).not.toHaveProperty('stationDistanceKm');
+    });
+
+    it.each([
+      ['an empty string', { rawMessage: '' }],
+      ['an absent key', {}],
+      // Not a report: the output schema's z.string() would refuse any of these.
+      ['null', { rawMessage: null }],
+      ['a number', { rawMessage: 42 }],
+      ['an object', { rawMessage: {} }],
+    ])('reads a rawMessage sent as %s as ""', async (_label, raw) => {
+      // BUSW1 (a non-METAR network) sends rawMessage: "".
+      const { rawMessage: _raw, ...withoutRaw } = observationResponse.properties;
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(stationInfoResponse))
+        .mockResolvedValueOnce(jsonResponse({ properties: { ...withoutRaw, ...raw } }));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const { observation } = await service
+        .getNwsService()
+        .getObservation({ stationId: 'KSEA' }, ctx);
+
+      expect(observation.rawMessage).toBe('');
+      expect(observation.temperature.value).toBe(14.4);
+    });
+
+    it('reads an absent elevation key as not reported', async () => {
+      const { elevation: _elevation, ...withoutElevation } = observationResponse.properties;
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(stationInfoResponse))
+        .mockResolvedValueOnce(jsonResponse({ properties: withoutElevation }));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const { observation } = await service
+        .getNwsService()
+        .getObservation({ stationId: 'KSEA' }, ctx);
+
+      expect(observation.elevation).toEqual({ value: null, unitCode: '' });
+    });
+
+    it.each([
+      ['a non-numeric value', { unitCode: 'wmoUnit:m', value: 'abc' }],
+      ['an object value', { unitCode: 'wmoUnit:m', value: {} }],
+      ['a value in feet', { unitCode: 'wmoUnit:ft', value: 430 }],
+    ])(
+      'answers nws_get_observations with stationElevationM null for an elevation with %s',
+      async (_label, elevation) => {
+        mockFetch
+          .mockResolvedValueOnce(jsonResponse(stationInfoResponse))
+          .mockResolvedValueOnce(
+            jsonResponse({ properties: { ...observationResponse.properties, elevation } }),
+          );
+        const { getObservationsTool } = await import(
+          '@/mcp-server/tools/definitions/get-observations.tool.js'
+        );
+
+        const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
+        const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({
+          stationId: 'KSEA',
+          stationElevationM: null,
+        });
+        expect(text).not.toContain('Station Elevation');
+      },
+    );
+
+    it('answers nws_get_observations without stationDistanceKm when the station coordinates give no distance', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: stationsResponse.features.map((feature) => ({
+              ...feature,
+              geometry: { coordinates: ['a', 'b'] },
+            })),
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse(observationResponse));
+      const { getObservationsTool } = await import(
+        '@/mcp-server/tools/definitions/get-observations.tool.js'
+      );
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+      });
+      const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).not.toHaveProperty('stationDistanceKm');
+      expect(text).not.toContain('Station Distance');
+    });
+
+    it('returns the distance to the station it chose, to 0.1 km, on the coordinates path (issue #87)', async () => {
+      // KSEA (18.1 km) is listed first; KBFI (8.77 km by haversine) is nearest.
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: [
+              stationsResponse.features[0],
+              stationsResponse.features[2],
+              stationsResponse.features[1],
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse(observationResponse));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const result = await service
+        .getNwsService()
+        .getObservation({ latitude: 47.6062, longitude: -122.3321 }, ctx);
+
+      expect(result.observation.stationId).toBe('KBFI');
+      expect(result.stationDistanceKm).toBe(8.8);
+      expect(result.observation.rawMessage).toBe(observationResponse.properties.rawMessage);
+      expect(result.observation.elevation.value).toBe(131);
+    });
+
     it('resolves nearest station from coordinates', async () => {
       mockFetch
         .mockResolvedValueOnce(jsonResponse(pointsResponse))
@@ -1814,6 +1982,34 @@ describe('NwsService', () => {
       });
       expect(mockFetch).not.toHaveBeenCalled();
     });
+
+    it('carries each feature raw report verbatim, "" when the key is absent (issue #83)', async () => {
+      const { rawMessage: _raw, ...withoutRaw } = observationFeature(
+        '2026-09-30T10:10:00+00:00',
+      ).properties;
+      mockFetch.mockImplementation(async (input) =>
+        String(input) === stationUrl
+          ? jsonResponse(stationInfoResponse)
+          : jsonResponse({
+              features: [
+                observationFeature('2026-09-30T10:20:00+00:00'),
+                observationFeature('2026-09-30T10:15:00+00:00', { rawMessage: '' }),
+                { properties: withoutRaw },
+              ],
+            }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const result = await service
+        .getNwsService()
+        .getObservationHistory({ stationId: 'KSEA', limit: 3 }, ctx);
+
+      expect(result.observations.map((o) => o.rawMessage)).toEqual([
+        'KSEA 031153Z 20010KT 10SM BKN050 14/08 A2992 RMK AO2 SLP132 T01440083',
+        '',
+        '',
+      ]);
+    });
   });
 
   describe('error handling', () => {
@@ -2069,6 +2265,104 @@ describe('NwsService', () => {
 
       await vi.advanceTimersByTimeAsync(30_000);
       await assertion;
+    });
+
+    /**
+     * A 200 whose body never completes: the stream errors only when its request's
+     * signal aborts, so the failure surfaces from the body read rather than from
+     * `fetch()` itself. `onPull` runs when the stream is asked for data.
+     */
+    function stalledBodyResponse(init: RequestInit | undefined, onPull?: () => void): Response {
+      return new Response(
+        new ReadableStream({
+          start(stream) {
+            init?.signal?.addEventListener('abort', () => stream.error(init.signal?.reason), {
+              once: true,
+            });
+          },
+          pull() {
+            onPull?.();
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/geo+json' } },
+      );
+    }
+
+    it('classifies a body that stalls past the attempt timeout as a retried Timeout', async () => {
+      fakeTimeoutSignals();
+      mockFetch.mockImplementation(async (_url, init) => stalledBodyResponse(init));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      let settled = false;
+      const result = service
+        .getNwsService()
+        .searchAlerts({}, ctx)
+        .finally(() => {
+          settled = true;
+        });
+      const assertion = expect(result).rejects.toMatchObject({
+        code: JsonRpcErrorCode.Timeout,
+        data: { timeoutMs: 10_000 },
+      });
+
+      // Each body read is cut at 10 s; the backoffs are 2 s and 4 s, so attempts start at 0, 12 s, and 26 s.
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(23_999);
+      expect(settled).toBe(false);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      await assertion;
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('serves the response when a stalled body is followed by a complete one', async () => {
+      fakeTimeoutSignals();
+      mockFetch
+        .mockImplementationOnce(async (_url, init) => stalledBodyResponse(init))
+        .mockImplementation(async () => jsonResponse(alertsResponse));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      let settled = false;
+      const result = service
+        .getNwsService()
+        .searchAlerts({}, ctx)
+        .finally(() => {
+          settled = true;
+        });
+
+      // The first body read is cut at 10 s; the retry goes out after the 2 s backoff.
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
+      expect((await result).alerts.map((a) => a.id)).toEqual(['urn:oid:2.49.0.1.840.0.abc123']);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('classifies a caller disconnect during the body read as RequestCancelled', async () => {
+      const controller = new AbortController();
+      mockFetch.mockImplementation(async (_url, init) =>
+        stalledBodyResponse(init, () => controller.abort()),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test', signal: controller.signal });
+      const result = service.getNwsService().searchAlerts({}, ctx);
+      const assertion = expect(result).rejects.toMatchObject({
+        code: JsonRpcErrorCode.RequestCancelled,
+      });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      await assertion;
+      expect(mockFetch).toHaveBeenCalledTimes(1);
     });
   });
 

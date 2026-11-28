@@ -5,11 +5,16 @@
 
 import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import {
+  createFetchMock,
+  createMockContext,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OfficeDiscussionResult } from '@/services/nws/nws-service.js';
+import type { NwsService, OfficeDiscussionResult } from '@/services/nws/nws-service.js';
+import { partitionProduct } from '@/services/nws/product-sections.js';
 
-const mockGetOfficeDiscussion = vi.fn<() => Promise<OfficeDiscussionResult>>();
+const mockGetOfficeDiscussion = vi.fn<NwsService['getOfficeDiscussion']>();
 
 vi.mock('@/services/nws/nws-service.js', () => ({
   getNwsService: () => ({ getOfficeDiscussion: mockGetOfficeDiscussion }),
@@ -41,7 +46,7 @@ describe('nws_get_office_discussion', () => {
   });
 
   it('accepts valid product_type values', () => {
-    for (const type of ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF'] as const) {
+    for (const type of ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF', 'CWF', 'NSH', 'GLF', 'OFF'] as const) {
       const input = getOfficeDiscussionTool.input.parse({ office: 'SEW', product_type: type });
       expect(input.product_type).toBe(type);
     }
@@ -119,6 +124,74 @@ describe('nws_get_office_discussion', () => {
       expect(text).toContain('KSEW');
       expect(text).toContain('FXUS66');
       expect(text).toContain('SYNOPSIS');
+    });
+  });
+});
+
+describe('nws_get_office_discussion — text product body', () => {
+  const API = 'https://api.weather.gov';
+  const listUrl = `${API}/products/types/AFD/locations/SEW`;
+  const productUrl = `${API}/products/abc123`;
+  const http = createFetchMock();
+
+  /** The product list and this product body, served to the real NWS service. */
+  const serve = (product: Record<string, unknown>) =>
+    http.route(
+      {
+        match: listUrl,
+        respond: () =>
+          Response.json({
+            '@graph': [{ id: 'abc123', productCode: 'AFD', issuingOffice: 'KSEW' }],
+          }),
+      },
+      { match: productUrl, respond: () => Response.json(product) },
+    );
+
+  beforeEach(async () => {
+    http.install();
+    const real = await vi.importActual<typeof import('@/services/nws/nws-service.js')>(
+      '@/services/nws/nws-service.js',
+    );
+    real.initNwsService();
+    mockGetOfficeDiscussion.mockReset();
+    mockGetOfficeDiscussion.mockImplementation((office, productType, ctx) =>
+      real.getNwsService().getOfficeDiscussion(office, productType, ctx),
+    );
+  });
+  afterEach(() => {
+    mockGetOfficeDiscussion.mockReset();
+    http.restore();
+    http.reset();
+  });
+
+  it('serves a product body carrying all six fields', async () => {
+    serve(discussionResult);
+
+    const result = await runToolContract(getOfficeDiscussionTool, { office: 'SEW' });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject(discussionResult);
+  });
+
+  it.each([
+    'issuanceTime',
+    'issuingOffice',
+    'productCode',
+    'productName',
+    'productText',
+    'wmoCollectiveId',
+  ] as const)('fails a product body missing %s as SerializationError', async (key) => {
+    const { [key]: _omitted, ...body } = discussionResult;
+    serve(body);
+
+    const result = await runToolContract(getOfficeDiscussionTool, { office: 'SEW' });
+
+    expect(result.isError).toBe(true);
+    expect(
+      (result.structuredContent as { error: { code: number; message: string } }).error,
+    ).toMatchObject({
+      code: JsonRpcErrorCode.SerializationError,
+      message: 'NWS text product response is missing product fields.',
     });
   });
 });
@@ -597,6 +670,74 @@ describe('nws_get_office_discussion — bounded output and sections (issue #50)'
     expect(structured.notice).toBe(
       'This AFD is 55254 bytes, over the 24000-byte response budget, so its 2 sections are outlined instead of returned. No single section fits the budget (the smallest is 27517 bytes); a sections:[...] selection still returns whole at any size.',
     );
+  });
+
+  describe('marine text forecasts (issue #86)', () => {
+    it.each([
+      ['lot-nsh', 'LMZ742', 'LMZ740>743-280415-'],
+      ['ls-glf', 'LSZ162', 'LSZ162-280900-'],
+      ['alu-cwf', 'PKZ750', 'PKZ750-281445-'],
+      ['gum-cwf', 'PMZ153', 'PMZ151>154-280900-'],
+      ['ppg-cwf', 'PSZ157', 'PSZ152-154>159-281415-'],
+      ['nt4-off', 'GMZ040', 'GMZ040-280715-'],
+    ])('%s: sections [%s] returns the segment %s', async (name, zone, ugc) => {
+      const { structured, text } = await call(loadProduct(name), { sections: [zone] });
+      const productText = structured.productText as string;
+      expect(ugcLines(productText)).toEqual([ugc]);
+      expect(text).toContain(productText);
+    });
+
+    it('outlines an over-budget OFF with a row for every segment, on both surfaces', async () => {
+      const nt5 = loadProduct('nt5-off');
+      const { structured, text } = await call(nt5, {});
+      const outline = structured.outline as { name: string; label?: string; bytes: number }[];
+
+      expect(structured.productText).toBeUndefined();
+      expect(outline).toHaveLength(27);
+      expect(outline.map((row) => row.name).sort()).toEqual(
+        partitionProduct(nt5.productText, 'OFF')
+          .parts.map((part) => part.name)
+          .sort(),
+      );
+      expect(structured.notice).toContain('This OFF is ');
+      expect(text).toContain(
+        `- \`AMZ075\` — ${outline.find((row) => row.name === 'AMZ075')?.label}`,
+      );
+      const textRows = text.split('\n').flatMap((line) => /^- `([^`]+)`/.exec(line)?.[1] ?? []);
+      expect(textRows).toEqual(outline.map((row) => row.name));
+      expect(bytes(JSON.stringify(structured))).toBeLessThanOrEqual(BUDGET);
+      expect(bytes(text)).toBeLessThanOrEqual(BUDGET);
+    });
+
+    it('gives a synopsis segment no label in the outline or the unknown_section list', async () => {
+      const alu = loadProduct('alu-cwf');
+      const oversized: OfficeDiscussionResult = {
+        ...alu,
+        productText: `${alu.productText}\n${'PKZ999-281445-\nPadding waters-\n.TONIGHT...Calm.\n$$\n'.repeat(300)}`,
+      };
+      const outline = (await call(oversized, {})).structured.outline as {
+        name: string;
+        label?: string;
+      }[];
+      expect(outline.find((row) => row.name === 'PKZ199')).not.toHaveProperty('label');
+      expect(outline.find((row) => row.name === 'PKZ750')?.label).toBe(
+        'Sitkinak to Castle Cape out to 15 NM',
+      );
+
+      const { text } = await call(alu, { sections: ['NOPE'] });
+      expect(text).toContain('"PKZ199", "PKZ750" (Sitkinak to Castle Cape out to 15 NM)');
+    });
+
+    it('names the expiry of a marine segment past its UGC expiry', async () => {
+      const { structured } = await call(
+        loadProduct('lot-nsh'),
+        { sections: ['LMZ742'] },
+        '2026-11-28T05:00:00Z',
+      );
+      expect(structured.notice).toBe(
+        'The selected sections of this NSH expired at 2026-11-28T04:15Z and are no longer in effect; it is the newest NSH on file for LOT. Returned 1 of 2 sections with the product header: LMZ740>743. Omit sections for the whole product.',
+      );
+    });
   });
 
   describe('expired products (issue #79)', () => {

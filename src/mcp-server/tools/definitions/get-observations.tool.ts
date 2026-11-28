@@ -10,7 +10,10 @@ import { getNwsService } from '@/services/nws/nws-service.js';
 import {
   formatAltimeter,
   formatCloudLayers,
+  formatDistanceKm,
+  formatElevation,
   formatPrecipitation,
+  formatRawReport,
   formatSeaLevelPressure,
   formatTemp,
   formatTimestamp,
@@ -119,6 +122,18 @@ export const getObservationsTool = tool('nws_get_observations', {
     stationName: z.string().describe('Station name'),
     timestamp: z.string().describe('Observation time (ISO 8601)'),
     timeZone: z.string().nullable().describe('Station time zone when known'),
+    stationElevationM: z
+      .number()
+      .nullable()
+      .describe(
+        'Station elevation in whole meters, from the observation record; null when NWS sends none. A reading taken far above or below the place you care about is not conditions there.',
+      ),
+    stationDistanceKm: z
+      .number()
+      .optional()
+      .describe(
+        'Distance in km, to 0.1 km, from the requested latitude/longitude to the station that served the observation. Present only when the station was resolved from coordinates; absent with station_id.',
+      ),
     textDescription: z.string().describe('Conditions summary (e.g., "Mostly Cloudy")'),
     temperatureC: z
       .number()
@@ -172,6 +187,11 @@ export const getObservationsTool = tool('nws_get_observations', {
           .describe('Single cloud layer with cover amount and base height'),
       )
       .describe('Cloud layer information'),
+    rawMessage: z
+      .string()
+      .describe(
+        'Raw report exactly as NWS received it from the station, a METAR on airport stations (e.g., "PHNL 111153Z 06013G24KT 10SM … 25/17 A3012 RMK AO2 SLP199 T02500172"); empty when NWS sends none. It can carry values NWS did not decode, which the fields above report as null.',
+      ),
   }),
 
   // Result-set context for the agent — station echo (disjoint from output fields)
@@ -183,7 +203,7 @@ export const getObservationsTool = tool('nws_get_observations', {
       .string()
       .optional()
       .describe(
-        'Guidance when the latest observation is more than 2 hours old or most measurements are unavailable from this station.',
+        'Guidance when the latest observation is more than 2 hours old or most measurements are unavailable from this station; the latter points to rawMessage when the station sent a raw report.',
       ),
   },
 
@@ -216,15 +236,6 @@ export const getObservationsTool = tool('nws_get_observations', {
       observedAt: obs.timestamp,
     });
 
-    // Flag stale observations — NWS stations report roughly every hour.
-    // Anything older than 2 hours warrants a notice.
-    const STALE_THRESHOLD_MS = 2 * 60 * 60 * 1000; // 2 hours
-    const observedMs = new Date(obs.timestamp).getTime();
-    let staleNotice: string | undefined;
-    if (!Number.isNaN(observedMs) && Date.now() - observedMs > STALE_THRESHOLD_MS) {
-      const ageHours = Math.round(((Date.now() - observedMs) / 3_600_000) * 10) / 10;
-      staleNotice = `Observation is ${ageHours}h old — data may not reflect current conditions. Try a different station using nws_find_stations.`;
-    }
     // Six slots; the altimeter setting and sea-level pressure share the pressure slot,
     // so either one counts as a pressure reading.
     const measurable = [
@@ -235,10 +246,27 @@ export const getObservationsTool = tool('nws_get_observations', {
       obs.visibility.value,
       obs.relativeHumidity.value,
     ];
-    const limitedNotice =
-      measurable.filter((value) => value == null).length >= 4
-        ? 'Limited data — most measurements unavailable from this station. Try a different station using nws_find_stations.'
-        : undefined;
+    // NWS often leaves an hourly METAR's temperature, wind, and altimeter undecoded
+    // (PHNL, TJSJ, PGUM) while the raw report carries them, so point there first.
+    let limitedNotice: string | undefined;
+    if (measurable.filter((value) => value == null).length >= 4) {
+      limitedNotice = obs.rawMessage
+        ? 'Limited data — most measurements unavailable from this station. Its raw report (rawMessage) is included and may carry values NWS did not decode; otherwise try a different station using nws_find_stations.'
+        : 'Limited data — most measurements unavailable from this station. Try a different station using nws_find_stations.';
+    }
+    // Flag stale observations — NWS stations report roughly every hour.
+    // Anything older than 2 hours warrants a notice.
+    const STALE_THRESHOLD_MS = 2 * 60 * 60 * 1000; // 2 hours
+    const observedMs = new Date(obs.timestamp).getTime();
+    let staleNotice: string | undefined;
+    if (!Number.isNaN(observedMs) && Date.now() - observedMs > STALE_THRESHOLD_MS) {
+      const ageHours = Math.round(((Date.now() - observedMs) / 3_600_000) * 10) / 10;
+      const aged = `Observation is ${ageHours}h old — data may not reflect current conditions.`;
+      // The limited-data notice, when it follows, already points at nws_find_stations.
+      staleNotice = limitedNotice
+        ? aged
+        : `${aged} Try a different station using nws_find_stations.`;
+    }
     const notice = composeNotice(staleNotice, limitedNotice);
     if (notice) ctx.enrich.notice(notice);
 
@@ -247,6 +275,10 @@ export const getObservationsTool = tool('nws_get_observations', {
       stationName: obs.stationName,
       timestamp: obs.timestamp,
       timeZone: obs.timeZone,
+      stationElevationM: roundValue(obs.elevation.value),
+      ...(result.stationDistanceKm !== undefined && {
+        stationDistanceKm: result.stationDistanceKm,
+      }),
       textDescription: obs.textDescription,
       temperatureC: roundTenth(obs.temperature.value),
       dewpointC: roundTenth(obs.dewpoint.value),
@@ -266,6 +298,7 @@ export const getObservationsTool = tool('nws_get_observations', {
         amount: l.amount,
         baseM: roundValue(l.base.value),
       })),
+      rawMessage: obs.rawMessage,
     };
   },
 
@@ -280,8 +313,16 @@ export const getObservationsTool = tool('nws_get_observations', {
     const lines = [
       `## Current Conditions — ${escapeMarkdownInline(result.stationName)} (${escapeMarkdownInline(result.stationId)})`,
       conditions,
-      '',
     ];
+    if (result.stationElevationM != null) {
+      lines.push(`**Station Elevation:** ${formatElevation(result.stationElevationM)}`);
+    }
+    if (result.stationDistanceKm !== undefined) {
+      lines.push(
+        `**Station Distance:** ${formatDistanceKm(result.stationDistanceKm)} from the requested point`,
+      );
+    }
+    lines.push('');
 
     const temp = formatTemp(result.temperatureC);
     if (temp) lines.push(`**Temperature:** ${temp}`);
@@ -325,6 +366,9 @@ export const getObservationsTool = tool('nws_get_observations', {
     if (result.cloudLayers.length > 0) {
       lines.push(`**Clouds:** ${escapeMarkdownInline(formatCloudLayers(result.cloudLayers))}`);
     }
+
+    const rawReport = formatRawReport(result.rawMessage);
+    if (rawReport) lines.push(`**Raw report:** ${rawReport}`);
 
     return [{ type: 'text', text: lines.join('\n') }];
   },

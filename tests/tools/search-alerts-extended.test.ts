@@ -7,11 +7,18 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import {
+  createMockContext,
+  getEnrichment,
+  type MockContextLogger,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
+import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertSearchResult, NwsService } from '@/services/nws/nws-service.js';
 import { windowAlertMessages } from '../fixtures/nws-responses.js';
+import { type RecordedCount, recordCounters } from '../helpers/counter-recorder.js';
 
 /** The filters the tool hands the service, as the service declares them. */
 type SearchParams = Parameters<NwsService['searchAlerts']>[0];
@@ -747,8 +754,8 @@ describe('nws_search_alerts extended', () => {
     });
   });
 
-  describe('alert cap at 25', () => {
-    it('caps output at 25 alerts when upstream returns more, and offers the rest via nextCursor', async () => {
+  describe('default page of 25', () => {
+    it('returns 25 alerts by default when upstream returns more, and offers the rest via nextCursor', async () => {
       const manyAlerts = Array.from({ length: 30 }, (_, i) =>
         makeAlert({ id: `urn:test:${i}`, event: 'Wind Advisory' }),
       );
@@ -762,7 +769,7 @@ describe('nws_search_alerts extended', () => {
       const enrichment = getEnrichment(ctx);
       expect(enrichment.totalCount).toBe(30);
       expect(enrichment.shown).toBe(25);
-      // The 5 matches past the cap are reachable, not merely disclosed.
+      // The 5 matches past the default page are reachable, not merely disclosed.
       expect(enrichment.nextCursor).toEqual(expect.any(String));
       expect(enrichment.notice).toContain('25 of 30');
     });
@@ -773,7 +780,7 @@ describe('nws_search_alerts extended', () => {
       expect(searchAlertsTool.enrichment?.totalCount.description).toMatch(/distinct/i);
     });
 
-    it('returns all alerts when count is under the cap', async () => {
+    it('returns all alerts when count is under the default page', async () => {
       const alerts = [makeAlert(), makeAlert({ id: 'urn:test:2', event: 'Flood Watch' })];
       mockSearchAlerts.mockResolvedValueOnce({ alerts });
 
@@ -833,8 +840,8 @@ describe('nws_search_alerts extended', () => {
       expect(() => searchAlertsTool.input.parse({ limit: 0 })).toThrow();
     });
 
-    it('accepts any safe-integer limit past the 25-alert cap, and rejects beyond the safe range', () => {
-      expect(searchAlertsTool.input.parse({ limit: 26 }).limit).toBe(26);
+    it('accepts any safe-integer limit past the 499-alert cap, and rejects beyond the safe range', () => {
+      expect(searchAlertsTool.input.parse({ limit: 500 }).limit).toBe(500);
       expect(searchAlertsTool.input.parse({ limit: 10_001 }).limit).toBe(10_001);
       expect(searchAlertsTool.input.parse({ limit: Number.MAX_SAFE_INTEGER }).limit).toBe(
         Number.MAX_SAFE_INTEGER,
@@ -843,7 +850,7 @@ describe('nws_search_alerts extended', () => {
     });
   });
 
-  describe('limit past the 25-alert cap (issue #53)', () => {
+  describe('limit past the 499-alert cap (issues #53, #88)', () => {
     type Surfaces = { data: Record<string, unknown> & { alerts: { id: string }[] }; text: string };
 
     /** One call through the production parse, returning both client surfaces. */
@@ -864,34 +871,34 @@ describe('nws_search_alerts extended', () => {
       };
     }
 
-    const CLAMP = 'Requested limit 26 exceeds the per-page cap of 25; this page holds up to 25.';
-    /** The continuation guidance a page of 25 of 30 alerts carries. */
-    const PAGE_25_OF_30 =
-      'Returning 25 of 30 matching alerts. Pass nextCursor back as cursor for the next page. Alerts are contiguous within this response only — every call re-fetches the active-alert feed, so a continued page covers the collection as it stands at that moment, and alerts issued or expired in between can shift entries across the page boundary. Duplicate alerts are collapsed on id within each fetch, so the same id arriving on two pages means the active set moved between calls, not that one alert was returned twice.';
+    const CLAMP = 'Requested limit 500 exceeds the per-page cap of 499; this page holds up to 499.';
+    /** The continuation guidance a page of `shown` of `total` alerts carries. */
+    const pageOf = (shown: number, total: number) =>
+      `Returning ${shown} of ${total} matching alerts. Pass nextCursor back as cursor for the next page. Alerts are contiguous within this response only — every call re-fetches the active-alert feed, so a continued page covers the collection as it stands at that moment, and alerts issued or expired in between can shift entries across the page boundary. Duplicate alerts are collapsed on id within each fetch, so the same id arriving on two pages means the active set moved between calls, not that one alert was returned twice.`;
 
-    it('serves 25 of 30, discloses the clamp on both surfaces, and continues to the other 5', async () => {
-      mockSearchAlerts.mockResolvedValue(alertList(30));
+    it('serves 499 of 550, discloses the clamp on both surfaces, and continues to the other 51', async () => {
+      mockSearchAlerts.mockResolvedValue(alertList(550));
 
-      const first = await call({ limit: 26 });
+      const first = await call({ limit: 500 });
 
-      expect(first.data.alerts).toHaveLength(25);
+      expect(first.data.alerts).toHaveLength(499);
       expect(first.data).toMatchObject({
-        totalCount: 30,
-        shown: 25,
-        requestedLimit: 26,
-        effectiveLimit: 25,
+        totalCount: 550,
+        shown: 499,
+        requestedLimit: 500,
+        effectiveLimit: 499,
       });
       expect(first.data.nextCursor).toEqual(expect.any(String));
       // One notice: the clamp first, then the page's own continuation guidance.
-      expect(first.data.notice).toBe(`${CLAMP} ${PAGE_25_OF_30}`);
-      expect(first.text).toContain(`${CLAMP} ${PAGE_25_OF_30}`);
-      expect(first.text).toContain('**Requested Limit:** 26');
-      expect(first.text).toContain('**Applied Limit:** 25');
+      expect(first.data.notice).toBe(`${CLAMP} ${pageOf(499, 550)}`);
+      expect(first.text).toContain(`${CLAMP} ${pageOf(499, 550)}`);
+      expect(first.text).toContain('**Requested Limit:** 500');
+      expect(first.text).toContain('**Applied Limit:** 499');
 
       const second = await call({ cursor: first.data.nextCursor });
 
       expect(second.data.alerts.map((a) => a.id)).toEqual(
-        Array.from({ length: 5 }, (_, index) => `urn:test:0${25 + index}`),
+        Array.from({ length: 51 }, (_, index) => `urn:test:${499 + index}`),
       );
       expect(second.data).not.toHaveProperty('nextCursor');
       expect(second.data).not.toHaveProperty('notice');
@@ -902,25 +909,49 @@ describe('nws_search_alerts extended', () => {
     it('composes the clamp with the no-match notice', async () => {
       mockSearchAlerts.mockResolvedValue({ alerts: [] });
 
-      const { data } = await call({ limit: 26, area: 'WA' });
+      const { data } = await call({ limit: 500, area: 'WA' });
 
       expect(data.notice).toBe(
         `${CLAMP} No active alerts matched: area=WA. Try a broader area, remove severity or event filters, or use nws_list_alert_types to verify event names.`,
       );
     });
 
-    it('returns a limit within the cap exactly as before, with no clamp disclosure', async () => {
-      mockSearchAlerts.mockResolvedValue(alertList(30));
+    it.each([
+      [25, 30],
+      [499, 550],
+    ])(
+      'returns a limit of %i, within the cap, of %i with no clamp disclosure',
+      async (limit, total) => {
+        mockSearchAlerts.mockResolvedValue(alertList(total));
 
-      const { data, text } = await call({ limit: 25 });
+        const { data, text } = await call({ limit });
 
-      expect(data.alerts).toHaveLength(25);
-      expect(data).not.toHaveProperty('requestedLimit');
-      expect(data).not.toHaveProperty('effectiveLimit');
-      // The continuation guidance alone, with no clamp sentence ahead of it.
-      expect(data.notice).toBe(PAGE_25_OF_30);
-      expect(text).not.toContain('**Requested Limit:**');
-      expect(text).not.toContain('**Applied Limit:**');
+        expect(data.alerts).toHaveLength(limit);
+        expect(data).toMatchObject({ totalCount: total, shown: limit });
+        expect(data).not.toHaveProperty('requestedLimit');
+        expect(data).not.toHaveProperty('effectiveLimit');
+        // The continuation guidance alone, with no clamp sentence ahead of it.
+        expect(data.notice).toBe(pageOf(limit, total));
+        expect(text).not.toContain('**Requested Limit:**');
+        expect(text).not.toContain('**Applied Limit:**');
+      },
+    );
+
+    it('continues a token minted at the default page size at 25 (a 0.12.1 cursor)', async () => {
+      mockSearchAlerts.mockResolvedValue(alertList(550));
+
+      const { data } = await call({
+        cursor: encodeCursor({ offset: 25, limit: 25, filters: { status: 'Actual' } }),
+      });
+
+      expect(data.alerts.map((a) => a.id)).toEqual(
+        Array.from({ length: 25 }, (_, index) => `urn:test:0${25 + index}`),
+      );
+      expect(decodeCursor(data.nextCursor as string, createMockContext())).toEqual({
+        offset: 50,
+        limit: 25,
+        filters: { status: 'Actual' },
+      });
     });
 
     it('continues a cursor at its own page size when a different limit is sent with it, disclosing nothing', async () => {
@@ -949,6 +980,133 @@ describe('nws_search_alerts extended', () => {
       expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
       expect(error.data?.reason).toBe('invalid_arguments');
       expect(mockSearchAlerts).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('the shared limit input and clamp count (issue #88)', () => {
+    /** The tool over a fresh module graph and server config, read from `NWS_CLAMP_LIMITS` as given. */
+    async function freshTool(clampLimits?: string) {
+      vi.resetModules();
+      if (clampLimits === undefined) delete process.env.NWS_CLAMP_LIMITS;
+      else vi.stubEnv('NWS_CLAMP_LIMITS', clampLimits);
+      return (await import('@/mcp-server/tools/definitions/search-alerts.tool.js'))
+        .searchAlertsTool;
+    }
+
+    /** The `limit` property as `tools/list` advertises it: the input schema's own JSON Schema, input side. */
+    function listedLimit(tool: typeof searchAlertsTool) {
+      const std = tool.input['~standard'] as unknown as {
+        jsonSchema: {
+          input: (options: { target: string }) => { properties: Record<string, unknown> };
+        };
+      };
+      return std.jsonSchema.input({ target: 'draft-2020-12' }).properties.limit;
+    }
+
+    const alertList = (count: number): AlertSearchResult => ({
+      alerts: Array.from({ length: count }, (_, index) => makeAlert({ id: `urn:test:${index}` })),
+    });
+
+    const GUIDANCE =
+      'On an active search totalCount still reports the full number of distinct matches, so a small limit returns a digest of broad or national searches without dropping the total; pass the returned nextCursor as cursor to reach the rest.';
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each([
+      [
+        'unset',
+        undefined,
+        Number.MAX_SAFE_INTEGER,
+        'A larger limit is served at the cap and reported through requestedLimit and effectiveLimit.',
+      ],
+      ['false', 'false', 499, 'A larger limit is rejected.'],
+    ])(
+      'advertises limit with NWS_CLAMP_LIMITS %s in 0.12.1’s shape, maximum %s',
+      async (_label, env, maximum, overCap) => {
+        const tool = await freshTool(env);
+
+        expect(listedLimit(tool)).toEqual({
+          type: 'integer',
+          minimum: 1,
+          maximum,
+          default: 25,
+          description: `Alerts per page (default 25, at most 499). ${overCap} ${GUIDANCE}`,
+        });
+      },
+    );
+
+    it('with NWS_CLAMP_LIMITS false, serves 499 with no clamp fields and rejects 500 as invalid_arguments before any request', async () => {
+      const tool = await freshTool('false');
+      mockSearchAlerts.mockResolvedValue(alertList(550));
+
+      const served = await runToolContract(tool, { limit: 499 });
+      expect(served.isError).toBeFalsy();
+      expect(served.structuredContent).toMatchObject({ shown: 499, totalCount: 550 });
+      expect(served.structuredContent).not.toHaveProperty('requestedLimit');
+      mockSearchAlerts.mockClear();
+
+      const refused = await runToolContract(tool, { limit: 500 });
+      const { error } = refused.structuredContent as {
+        error: { code: number; data?: { reason?: string } };
+      };
+      expect(refused.isError).toBe(true);
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(error.data?.reason).toBe('invalid_arguments');
+      expect(mockSearchAlerts).not.toHaveBeenCalled();
+    });
+
+    describe('clamp count', () => {
+      let recorded: RecordedCount[];
+
+      beforeEach(() => {
+        recorded = recordCounters();
+      });
+
+      afterEach(() => {
+        metrics.disable();
+        vi.restoreAllMocks();
+      });
+
+      /** The clamp's own log lines, apart from the search-completed line every call logs. */
+      const clampLines = (ctx: ReturnType<typeof createMockContext>) =>
+        (ctx.log as MockContextLogger).calls.filter(
+          (call) => call.level === 'info' && call.msg.startsWith('nws_search_alerts served limit'),
+        );
+
+      it('counts and logs a clamp under nws_search_alerts, and leaves a limit within the cap uncounted', async () => {
+        const tool = await freshTool();
+        const { logger } = await import('@cyanheads/mcp-ts-core/utils');
+        const serverInfo = vi.spyOn(logger, 'info').mockImplementation(() => {});
+        mockSearchAlerts.mockResolvedValue(alertList(550));
+
+        const within = createMockContext({ tenantId: 'test', errors: tool.errors });
+        await tool.handler(tool.input.parse({ limit: 499 }), within);
+        expect(recorded).toEqual([]);
+        expect(serverInfo).not.toHaveBeenCalled();
+
+        const clamped = createMockContext({ tenantId: 'test', errors: tool.errors });
+        await tool.handler(tool.input.parse({ limit: 500 }), clamped);
+        expect(recorded).toEqual([
+          {
+            name: 'nws.limit.clamped',
+            value: 1,
+            attributes: { 'mcp.tool.name': 'nws_search_alerts' },
+          },
+        ]);
+        // The line goes to the server log, never to the caller through ctx.log.
+        expect(clampLines(clamped)).toEqual([]);
+        expect(serverInfo.mock.calls).toEqual([
+          [
+            "nws_search_alerts served limit 500 as its per-page cap of 499. Only a tool's first clamp in this process is logged; nws.limit.clamped counts every clamp.",
+            expect.objectContaining({
+              tenantId: 'test',
+              extra: { toolName: 'nws_search_alerts', requestedLimit: 500, effectiveLimit: 499 },
+            }),
+          ],
+        ]);
+      });
     });
   });
 
@@ -1074,14 +1232,14 @@ describe('nws_search_alerts extended', () => {
       expect(enrichment.notice).toContain('past the end');
     });
 
-    it('clamps an oversized cursor page size to the 25-alert cap', async () => {
-      mockSearchAlerts.mockResolvedValue(alertList(73));
+    it('clamps an oversized cursor page size to the 499-alert cap', async () => {
+      mockSearchAlerts.mockResolvedValue(alertList(550));
 
       const { result, enrichment } = await page(25, encodeCursor({ offset: 0, limit: 1000 }));
 
-      expect(result.alerts).toHaveLength(25);
-      expect(enrichment.shown).toBe(25);
-      expect(enrichment.totalCount).toBe(73);
+      expect(result.alerts).toHaveLength(499);
+      expect(enrichment.shown).toBe(499);
+      expect(enrichment.totalCount).toBe(550);
     });
 
     it('rejects a malformed cursor with InvalidParams (-32602), per the MCP pagination spec', async () => {
@@ -1298,8 +1456,8 @@ describe('nws_search_alerts extended', () => {
       });
     });
 
-    it('serves a carried page size above the cap as 25 (regression)', async () => {
-      serveByQuery();
+    it('serves a carried page size above the cap as 499 (regression)', async () => {
+      mockSearchAlerts.mockResolvedValue(alertSet('pa', 520));
 
       const surfaces = await call({
         cursor: encodeCursor({
@@ -1309,12 +1467,12 @@ describe('nws_search_alerts extended', () => {
         }),
       });
 
-      expect(surfaces.data.alerts).toHaveLength(25);
+      expect(surfaces.data.alerts).toHaveLength(499);
       expect(surfaces.data.appliedFilters).toBe('region=PA');
       expect(surfaces.data).not.toHaveProperty('requestedLimit');
       expect(decodeCursor(surfaces.data.nextCursor as string, createMockContext())).toMatchObject({
-        offset: 25,
-        limit: 25,
+        offset: 499,
+        limit: 499,
       });
     });
 
@@ -1379,12 +1537,18 @@ describe('nws_search_alerts extended', () => {
 
     const filters = (carried: Record<string, unknown>) =>
       encodeCursor({ offset: 3, limit: 3, filters: carried });
+    /** A raw token, for a window `encodeCursor` refuses to mint. */
+    const raw = (state: Record<string, unknown>) =>
+      Buffer.from(JSON.stringify(state)).toString('base64url');
 
     it.each([
       ['a malformed token', 'not-a-real-cursor'],
-      ['a fractional offset', encodeCursor({ offset: 1.5, limit: 3 })],
-      ['a fractional limit', encodeCursor({ offset: 3, limit: 0.5 })],
-      ['a fractional limit with filters', encodeCursor({ offset: 3, limit: 2.5, filters: {} })],
+      ['a fractional offset', raw({ offset: 1.5, limit: 3 })],
+      ['a fractional limit', raw({ offset: 3, limit: 0.5 })],
+      ['a fractional limit with filters', raw({ offset: 3, limit: 2.5, filters: {} })],
+      ['an offset past the safe-integer range', raw({ offset: 2 ** 53, limit: 3 })],
+      ['a negative offset', raw({ offset: -1, limit: 3 })],
+      ['a zero limit', raw({ offset: 3, limit: 0 })],
       [
         'filters that are not an object',
         encodeCursor({ offset: 3, limit: 3, filters: 'region=PA' }),
@@ -1540,6 +1704,16 @@ describe('nws_search_alerts extended', () => {
       );
     }
 
+    /** `count` messages a minute apart, the newest at `newest`, for windows past one hourly page. */
+    function minutely(count: number, newest: string) {
+      return Array.from({ length: count }, (_, index) =>
+        makeAlert({
+          id: `urn:test:minutely:${String(index).padStart(4, '0')}`,
+          sent: new Date(Date.parse(newest) - index * 60_000).toISOString(),
+        }),
+      );
+    }
+
     beforeEach(() => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(new Date(NOW));
@@ -1642,6 +1816,47 @@ describe('nws_search_alerts extended', () => {
       expect(surfaces.data.notice).toBeUndefined();
     });
 
+    it('walks a limit-499 window past a 20-message boundary tie, holding each continued page to one 500-message request, and returns each of the 1,088 messages once', async () => {
+      // 489 newer messages, then a 20-message tie, then 579 older ones, a minute apart.
+      const spaced = minutely(1088, '2026-11-11T11:00:00Z');
+      const tieSent = spaced[489]!.sent;
+      const messages = spaced.map((message, index) =>
+        index >= 489 && index < 509 ? { ...message, sent: tieSent } : message,
+      );
+      const walk = { start: '2026-11-10T12:00:00Z', end: '2026-11-11T11:00:00Z' };
+      serveWindow(messages);
+
+      const pages: Surfaces[] = [await call({ ...walk, limit: 499 })];
+      for (let next = pages[0]!.data.nextCursor; next !== undefined && pages.length < 5; ) {
+        const page = await call({ cursor: next });
+        pages.push(page);
+        next = page.data.nextCursor;
+      }
+
+      // The first page ends 10 messages into the tie; the next request carries those 10 and
+      // asks for 500, so the page holds 489 rather than the 499 a request cannot reach.
+      expect(pages.map((page) => page.data.alerts.length)).toEqual([499, 489, 100]);
+      const firstKeyset = decode(pages[0]!.data.nextCursor).keyset!;
+      expect(firstKeyset.sent).toBe(tieSent.replace('.000Z', 'Z'));
+      expect(carriedCount(firstKeyset.ids)).toBe(10);
+      expect(decode(pages[0]!.data.nextCursor).limit).toBe(499);
+      expect(decode(pages[1]!.data.nextCursor).limit).toBe(499);
+      expect(windowCalls().map(({ end, limit }) => [end, limit])).toEqual([
+        [walk.end, 500],
+        [firstKeyset.sent, 500],
+        [decode(pages[1]!.data.nextCursor).keyset!.sent, 500],
+      ]);
+      expect(pages.map((page) => page.data.notice)).toEqual([
+        MORE_REMAIN(499),
+        MORE_REMAIN(489),
+        undefined,
+      ]);
+      expect(pages[1]!.text).toContain(`> ${MORE_REMAIN(489)}`);
+      const seen = pages.flatMap(ids);
+      expect(seen).toHaveLength(1088);
+      expect(new Set(seen)).toEqual(new Set(messages.map((message) => message.id)));
+    });
+
     it('continues the token’s query when the window inputs are resent with it', async () => {
       serveWindow(fixtureAlerts);
 
@@ -1736,9 +1951,9 @@ describe('nws_search_alerts extended', () => {
         { cursor: windowToken({ filters: WINDOW_FILTERS, keyset: keyset({ offset: 3 }) }) },
       ],
       [
-        'keyset ids that, with the page and one more, pass 500',
+        'a keyset carrying 499 IDs, more than a minted one can',
         {
-          cursor: windowToken({ filters: WINDOW_FILTERS, keyset: keyset({ ids: looseIds(493) }) }),
+          cursor: windowToken({ filters: WINDOW_FILTERS, keyset: keyset({ ids: looseIds(499) }) }),
         },
       ],
       [
@@ -1780,29 +1995,68 @@ describe('nws_search_alerts extended', () => {
       expect(windowCalls()[0]?.limit).toBe(500);
     });
 
-    it('serves a windowed token’s carried page size above the cap as 25, budgeting the request on that page', async () => {
+    it('accepts a keyset carrying 498 IDs, the most a minted one can, holding its page to one message', async () => {
+      serveWindow(fixtureAlerts);
+
+      const surfaces = await call({
+        cursor: windowToken({ filters: WINDOW_FILTERS, keyset: keyset({ ids: looseIds(498) }) }),
+      });
+
+      expect(windowCalls()).toEqual([
+        expect.objectContaining({ end: '2026-11-11T02:37:00Z', limit: 498 + 1 + 1 }),
+      ]);
+      expect(surfaces.data.alerts).toHaveLength(1);
+      // That message is at the boundary too, so the walk now carries 499: no request can page past it.
+      const notice =
+        'Returning 1 alert message, newest first. More remain, but this walk has already returned 499 issued at 2026-11-11T02:37:00Z, more than one NWS request can page past; narrow the filters, or move end to just before 2026-11-11T02:37:00Z, to reach the rest.';
+      expect(surfaces.data).not.toHaveProperty('nextCursor');
+      expect(surfaces.data.notice).toBe(notice);
+    });
+
+    it('names a one-message page in the singular when more remain', async () => {
+      serveWindow(fixtureAlerts);
+
+      const surfaces = await call({ ...WINDOW, limit: 1 });
+
+      expect(surfaces.data.alerts).toHaveLength(1);
+      expect(surfaces.data).toHaveProperty('nextCursor');
+      expect(surfaces.data.notice).toBe(
+        'Returning 1 alert message, newest first; older messages in this window remain. Pass nextCursor back as cursor for the next page, which picks up where this one ends; a walk returns each message once.',
+      );
+    });
+
+    it('serves a windowed token’s carried page size above the cap as 499, holding the page to what one request serves beside the carried IDs', async () => {
       const sent = '2026-11-11T02:37:00Z';
       const seenIds = looseIds(440);
-      const unseen = Array.from({ length: 26 }, (_, index) =>
-        makeAlert({ id: `urn:test:unseen:${String(index).padStart(2, '0')}`, sent }),
+      // Older than the boundary, a minute apart, so the page ends on an instant of its own.
+      const unseen = Array.from({ length: 60 }, (_, index) =>
+        makeAlert({
+          id: `urn:test:unseen:${String(index).padStart(2, '0')}`,
+          sent: new Date(Date.parse(sent) - (index + 1) * 60_000).toISOString(),
+        }),
       );
       mockSearchAlertWindow.mockResolvedValueOnce({
         alerts: [...seenIds.map(([id]) => makeAlert({ id, sent })), ...unseen],
       });
 
-      // 440 carried with the 100 it names would pass 500; with the 25 it is served, 466 fits.
+      // A carried 1000 is served as 499; beside 440 carried IDs one request holds a page of 59.
       const surfaces = await call({
         cursor: encodeCursor({
           offset: 0,
-          limit: 100,
+          limit: 1000,
           filters: WINDOW_FILTERS,
           keyset: { sent, ids: seenIds },
         }),
       });
 
-      expect(windowCalls()[0]).toMatchObject({ end: sent, limit: 440 + 25 + 1 });
-      expect(ids(surfaces)).toEqual(unseen.slice(0, 25).map((alert) => alert.id));
-      expect(decode(surfaces.data.nextCursor)).toMatchObject({ limit: 25 });
+      expect(windowCalls()[0]).toMatchObject({ end: sent, limit: 440 + 59 + 1 });
+      expect(ids(surfaces)).toEqual(unseen.slice(0, 59).map((alert) => alert.id));
+      expect(surfaces.data.notice).toBe(MORE_REMAIN(59));
+      // The next page starts at a new instant, so the cursor keeps the full applied limit.
+      expect(decode(surfaces.data.nextCursor)).toMatchObject({
+        limit: 499,
+        keyset: { sent: '2026-11-11T01:38:00Z', ids: [[unseen[58]!.id]] },
+      });
     });
 
     it.each([
@@ -1880,13 +2134,17 @@ describe('nws_search_alerts extended', () => {
     });
 
     it.each([
-      // 449 + 25 = 474 carried; 474 + 25 + 1 = 500 still fits one request.
-      [449, true],
-      // 474 + 25 = 499 carried; 499 + 25 + 1 = 525 does not.
-      [474, false],
+      // 449 + 25 = 474 carried, within the 498 a cursor can carry; the next page still holds 25.
+      [449, 25, true],
+      // 460 + 25 = 485 carried, still within 498, so the walk continues on a smaller page.
+      [460, 25, true],
+      // 474 carried leave room for the full 25 in one 500-message request; 499 then are carried.
+      [474, 25, false],
+      // 485 carried leave room for 14 in one 500-message request; 499 then are carried.
+      [485, 14, false],
     ])(
-      'with %i IDs already returned at the boundary, offers a cursor only while the next request fits 500: %s',
-      async (seenCount, continues) => {
+      'with %i IDs already returned at the boundary, holds a limit-25 page to %i and offers a cursor only while the carried IDs leave a request room for a page: %s',
+      async (seenCount, pageSize, continues) => {
         const sent = '2026-11-11T02:37:00Z';
         const seenIds = looseIds(seenCount);
         const unseen = Array.from({ length: 26 }, (_, index) =>
@@ -1905,14 +2163,16 @@ describe('nws_search_alerts extended', () => {
           }),
         });
 
-        expect(windowCalls()[0]).toMatchObject({ end: sent, limit: seenCount + 25 + 1 });
-        expect(ids(surfaces)).toEqual(unseen.slice(0, 25).map((alert) => alert.id));
-        const carried = seenCount + 25;
+        expect(windowCalls()[0]).toMatchObject({ end: sent, limit: seenCount + pageSize + 1 });
+        expect(ids(surfaces)).toEqual(unseen.slice(0, pageSize).map((alert) => alert.id));
+        const carried = seenCount + pageSize;
         if (continues) {
-          expect(carriedCount(decode(surfaces.data.nextCursor).keyset!.ids)).toBe(carried);
-          expect(surfaces.data.notice).toBe(MORE_REMAIN(25));
+          const token = decode(surfaces.data.nextCursor);
+          expect(carriedCount(token.keyset!.ids)).toBe(carried);
+          expect(token.limit).toBe(25);
+          expect(surfaces.data.notice).toBe(MORE_REMAIN(pageSize));
         } else {
-          const notice = `Returning 25 alert messages, newest first. More remain, but this walk has already returned ${carried} issued at ${sent}, more than one NWS request can page past; narrow the filters, or move end to just before ${sent}, to reach the rest.`;
+          const notice = `Returning ${pageSize} alert messages, newest first. More remain, but this walk has already returned ${carried} issued at ${sent}, more than one NWS request can page past; narrow the filters, or move end to just before ${sent}, to reach the rest.`;
           expect(surfaces.data).not.toHaveProperty('nextCursor');
           expect(surfaces.data.notice).toBe(notice);
           expect(surfaces.text).toContain(`> ${notice}`);
@@ -2039,12 +2299,17 @@ describe('nws_search_alerts extended', () => {
       });
 
       it('carries the limit clamp, the retention notice, and the remaining-messages notice together', async () => {
-        serveWindow(hourly(30, '2026-11-05T00:00:00Z'));
+        serveWindow(minutely(510, '2026-11-05T00:00:00Z'));
 
-        const surfaces = await call({ start: EIGHT_DAYS_BACK, limit: 40 });
+        const surfaces = await call({ start: EIGHT_DAYS_BACK, limit: 500 });
 
-        const notice = `Requested limit 40 exceeds the per-page cap of 25; this page holds up to 25. ${RETENTION} ${MORE_REMAIN(25)}`;
-        expect(surfaces.data).toMatchObject({ requestedLimit: 40, effectiveLimit: 25, shown: 25 });
+        const notice = `Requested limit 500 exceeds the per-page cap of 499; this page holds up to 499. ${RETENTION} ${MORE_REMAIN(499)}`;
+        expect(surfaces.data).toMatchObject({
+          requestedLimit: 500,
+          effectiveLimit: 499,
+          shown: 499,
+        });
+        expect(windowCalls()[0]).toMatchObject({ start: EIGHT_DAYS_BACK, limit: 500 });
         expect(surfaces.data.notice).toBe(notice);
         expect(surfaces.text).toContain(`> ${notice}`);
       });

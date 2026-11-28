@@ -7,19 +7,35 @@ import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, encodeCursor, escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getNwsService } from '@/services/nws/nws-service.js';
-import { cToF, formatTimestamp, fToC } from '../format-utils.js';
-import { composeNotice, invalidCursor, validatePageWindow } from '../page-limit.js';
+import {
+  cToF,
+  formatDistanceKm,
+  formatElevation,
+  formatGust,
+  formatTimestamp,
+  fToC,
+} from '../format-utils.js';
+import {
+  clampPageLimit,
+  composeNotice,
+  invalidCursor,
+  type PageLimit,
+  pageLimitInput,
+} from '../page-limit.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
 /**
- * Forecast periods per page. Applied in the handler so `structuredContent` and
- * `content[]` share the same bounded projection — the upstream hourly feed
- * carries ~156 periods (7 days), which floods context unbounded. The pre-page
- * total is surfaced via the `totalCount` enrichment field, and the periods past
- * this window are reachable through the `nextCursor` continuation token rather
- * than dropped.
+ * Forecast periods per page: the whole hourly feed (~156 periods, 7 days), which
+ * NWS sends in one response. The page is applied in the handler so
+ * `structuredContent` and `content[]` share the same bounded projection; the
+ * pre-page total is surfaced via the `totalCount` enrichment field, and the
+ * periods past the page are reachable through the `nextCursor` continuation
+ * token rather than dropped.
  */
-const MAX_PERIODS = 48;
+const MAX_PERIODS = 156;
+
+/** Periods per page when `limit` is omitted: two days hourly, every 7-day period. */
+const DEFAULT_PERIODS = 48;
 
 /**
  * Grid age past which the forecast gets a stale notice. Several offices run a
@@ -53,7 +69,6 @@ interface PeriodWindow {
  */
 function readCursor(cursor: string, ctx: Context): PeriodWindow {
   const { offset, limit, hourly } = decodeCursor(cursor, ctx);
-  validatePageWindow(offset, limit, cursor, INVALID_CURSOR_HINT);
   if (hourly !== undefined && typeof hourly !== 'boolean') {
     throw invalidCursor(cursor, INVALID_CURSOR_HINT);
   }
@@ -99,7 +114,7 @@ export const getForecastTool = tool('nws_get_forecast', {
       code: JsonRpcErrorCode.NotFound,
       when: 'Coordinates fall in a marine area, where NWS publishes no point forecast',
       recovery:
-        'If the marine zone in the message is a coastal zone on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ), call nws_get_zone_forecast with it for its text forecast of wind and seas; Great Lakes, most Alaska, Guam, American Samoa, and offshore zones have none. Otherwise retry nws_get_forecast with coordinates on nearby land, or use nws_search_alerts (by point, or by the marine zone code in the message) for marine hazards.',
+        'Call nws_get_zone_forecast with the marine zone in the message for its text forecast of wind and seas; for a zone it serves no zone forecast for, its error names the nws_get_office_discussion call that usually returns one. For a land forecast, retry nws_get_forecast with coordinates on nearby land; for marine hazards, use nws_search_alerts (by point, or by the marine zone code in the message).',
       severity: 'notice',
       thrownBy: 'service',
     },
@@ -121,6 +136,12 @@ export const getForecastTool = tool('nws_get_forecast', {
       .describe(
         'Include every native quantitativePrecipitation, snowfallAmount, and iceAccumulation interval from the NWS grid. Applies to this call only, including cursor pages; units and interval strings remain as NWS sends them. Unavailable amounts are explained in notice while the forecast remains available.',
       ),
+    include_gusts: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Include each period's peak wind gust (windGustKmh) from the NWS grid's windGust layer; NWS forecast periods carry no gust field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts and include_gusts together. Unavailable gusts are explained in notice while the forecast remains available.",
+      ),
     latitude: z.number().min(-90).max(90).describe('Latitude in decimal degrees (e.g., 47.6062).'),
     longitude: z
       .number()
@@ -131,13 +152,20 @@ export const getForecastTool = tool('nws_get_forecast', {
       .boolean()
       .default(false)
       .describe(
-        `If true, returns hourly forecast (${MAX_PERIODS} one-hour periods per page, ~156 available) instead of 12-hour named periods (14 periods). Hourly includes dewpoint and relative humidity. Sets the mode of the first page; a cursor carries its own mode, so this is ignored when cursor is set.`,
+        'If true, returns the hourly forecast (about 156 one-hour periods over 7 days, paged by limit) instead of 12-hour named periods (14 periods). Hourly includes dewpoint and relative humidity. Sets the mode of the first page; a cursor carries its own mode, so this is ignored when cursor is set.',
       ),
+    limit: pageLimitInput({
+      cap: MAX_PERIODS,
+      defaultLimit: DEFAULT_PERIODS,
+      subject: 'Forecast periods per page',
+      guidance:
+        'The default holds every 7-day period, or the first two days hourly; when periods remain, the response carries nextCursor; pass it back as cursor for them.',
+    }),
     cursor: z
       .string()
       .optional()
       .describe(
-        `Opaque continuation token from a previous response's nextCursor, to retrieve the next ${MAX_PERIODS} periods. Omit for the first page. The token carries the mode it was issued in (hourly or 7-day), so the next page stays in that mode whatever hourly is set to. Every call re-fetches the forecast, so consecutive periods are contiguous within one response; NWS reissues forecasts through the day, so a later call can window a regenerated period array.`,
+        "Opaque continuation token from a previous response's nextCursor, to retrieve the next page of periods. Omit for the first page. The token carries the mode it was issued in (hourly or 7-day) and its page size, so the next page keeps both whatever hourly and limit are set to. Every call re-fetches the forecast, so consecutive periods are contiguous within one response; NWS reissues forecasts through the day, so a later call can window a regenerated period array.",
       ),
   }),
 
@@ -178,12 +206,34 @@ export const getForecastTool = tool('nws_get_forecast', {
       ),
     location: z
       .object({
-        city: z.string().describe('City name'),
-        state: z.string().describe('State name'),
+        city: z
+          .string()
+          .describe(
+            'Nearest named place NWS gives for the point; the point can lie outside it (see distanceFromCityKm)',
+          ),
+        state: z.string().describe('State or territory code of the named place (e.g., WA)'),
         office: z.string().describe('NWS Weather Forecast Office code'),
         timeZone: z.string().describe('IANA time zone'),
         forecastZone: z.string().describe('Forecast zone code for chaining to nws_search_alerts'),
         county: z.string().describe('County zone code for chaining to nws_search_alerts'),
+        distanceFromCityKm: z
+          .number()
+          .nullable()
+          .describe(
+            "Distance in km (to 0.1) from the named place's boundary to the requested point; 0 when the point is inside the place, null when NWS omits it",
+          ),
+        bearingFromCity: z
+          .string()
+          .nullable()
+          .describe(
+            '16-point compass direction from the named place to the requested point (e.g., "ENE"); null when distanceFromCityKm is 0 or NWS omits the distance or bearing',
+          ),
+        gridElevationM: z
+          .number()
+          .nullable()
+          .describe(
+            'Elevation in whole meters of the NWS forecast grid cell the periods describe, which can differ from the named place and the requested point; null when NWS omits it',
+          ),
       })
       .describe('Resolved location metadata'),
     generatedAt: z
@@ -212,6 +262,13 @@ export const getForecastTool = tool('nws_get_forecast', {
             temperatureUnit: z.string().describe('Temperature unit (F or C)'),
             windSpeed: z.string().describe('Wind speed (e.g., "10 mph")'),
             windDirection: z.string().describe('Wind direction (e.g., "NW")'),
+            windGustKmh: z
+              .number()
+              .nullable()
+              .optional()
+              .describe(
+                "Peak wind gust in whole km/h: the highest NWS grid windGust among the grid intervals overlapping this period, so a 12-hour period's value is its peak, not the gust at every hour. Null when no overlapping interval has a value; absent unless include_gusts is true and the grid's gust layer was usable (notice names why not)",
+              ),
             shortForecast: z.string().describe('Brief forecast (e.g., "Mostly Sunny")'),
             detailedForecast: z.string().describe('Full narrative forecast'),
             precipChancePct: z
@@ -239,7 +296,9 @@ export const getForecastTool = tool('nws_get_forecast', {
       .describe(
         'Total forecast periods available upstream before the page window was applied — NOT the number in this page, which is shown. Compare it against shown to tell whether periods were withheld.',
       ),
-    shown: z.number().describe(`Number of forecast periods in this page (at most ${MAX_PERIODS}).`),
+    shown: z
+      .number()
+      .describe("Number of forecast periods in this page, at most the page's limit."),
     mode: z.string().describe('Forecast mode: "hourly" or "7-day"'),
     nextCursor: z
       .string()
@@ -247,11 +306,23 @@ export const getForecastTool = tool('nws_get_forecast', {
       .describe(
         'Opaque token for the next page of periods — pass it back as `cursor`; it carries this forecast mode (hourly or 7-day). Omitted when this is the last page.',
       ),
+    requestedLimit: z
+      .number()
+      .optional()
+      .describe(
+        `The limit asked for, when it exceeded the ${MAX_PERIODS}-period page cap; absent otherwise.`,
+      ),
+    effectiveLimit: z
+      .number()
+      .optional()
+      .describe(
+        'The page size applied instead of requestedLimit; continued pages keep it. Absent when the limit was within the cap.',
+      ),
     notice: z
       .string()
       .optional()
       .describe(
-        'Guidance when forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, or requested amount data or layers are unavailable.',
+        'Guidance when the requested limit exceeded the page cap, forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, requested amount data or layers are unavailable, or requested wind gusts are unavailable.',
       ),
   },
 
@@ -260,6 +331,8 @@ export const getForecastTool = tool('nws_get_forecast', {
     shown: { label: 'Periods' },
     mode: { label: 'Mode' },
     nextCursor: { label: 'Next Cursor' },
+    requestedLimit: { label: 'Requested Limit' },
+    effectiveLimit: { label: 'Applied Limit' },
   },
 
   async handler(input, ctx) {
@@ -272,19 +345,23 @@ export const getForecastTool = tool('nws_get_forecast', {
     const mode = hourly ? 'hourly' : '7-day';
 
     const service = getNwsService();
-    const result = input.include_amounts
-      ? await service.getForecast(input.latitude, input.longitude, hourly, ctx, true)
-      : await service.getForecast(input.latitude, input.longitude, hourly, ctx);
+    const layers = { amounts: input.include_amounts, gusts: input.include_gusts };
+    const result =
+      layers.amounts || layers.gusts
+        ? await service.getForecast(input.latitude, input.longitude, hourly, ctx, layers)
+        : await service.getForecast(input.latitude, input.longitude, hourly, ctx);
 
     const allPeriods = result.forecast.periods;
     const totalCount = allPeriods.length;
 
     // One window over the fetched array feeds both the returned `periods`
-    // (structuredContent) and format() — a single slice through the single
-    // MAX_PERIODS constant, per issue #23. The cursor reaches the periods past
-    // it (issue #27) and carries its own page size, held to MAX_PERIODS.
+    // (structuredContent) and format() (issue #23). The cursor reaches the
+    // periods past it (issue #27) and carries its own page size, held to
+    // MAX_PERIODS in readCursor; only a first page's limit is clamped and disclosed.
     const offset = cursor?.offset ?? 0;
-    const limit = cursor?.limit ?? MAX_PERIODS;
+    const { effectiveLimit: limit, clamp }: PageLimit = cursor
+      ? { effectiveLimit: cursor.limit }
+      : clampPageLimit(input.limit, MAX_PERIODS, 'nws_get_forecast', ctx);
     const items = allPeriods.slice(offset, offset + limit);
     const nextCursor =
       offset + limit < totalCount
@@ -296,6 +373,7 @@ export const getForecastTool = tool('nws_get_forecast', {
       shown: items.length,
       mode,
       ...(nextCursor ? { nextCursor } : {}),
+      ...clamp?.fields,
     });
 
     // A grid whose office stops updating keeps its updateTime while generatedAt
@@ -320,7 +398,13 @@ export const getForecastTool = tool('nws_get_forecast', {
       pagingNotice = `The cursor points past the end of this ${mode} forecast's ${totalCount} periods. ${restart}`;
     }
 
-    const notice = composeNotice(staleNotice, pagingNotice, result.amountsNotice);
+    const notice = composeNotice(
+      clamp?.notice,
+      staleNotice,
+      pagingNotice,
+      result.amountsNotice,
+      result.gustsNotice,
+    );
     if (notice) ctx.enrich.notice(notice);
 
     return {
@@ -341,6 +425,7 @@ export const getForecastTool = tool('nws_get_forecast', {
         temperatureUnit: p.temperatureUnit,
         windSpeed: p.windSpeed,
         windDirection: p.windDirection,
+        ...(p.windGustKmh !== undefined ? { windGustKmh: p.windGustKmh } : {}),
         shortForecast: p.shortForecast,
         detailedForecast: p.detailedForecast,
         precipChancePct: p.probabilityOfPrecipitation.value,
@@ -353,9 +438,22 @@ export const getForecastTool = tool('nws_get_forecast', {
 
   format: (result) => {
     const loc = result.location;
+    // An unreadable city or state arrives as "", so the heading names only the parts NWS gave.
+    const placeParts = [loc.city, loc.state].filter((part) => part !== '');
+    const place =
+      placeParts.length > 0 ? placeParts.map(escapeMarkdownInline).join(', ') : 'an unnamed place';
+    // A point inside the place (distance 0) or with no distance reads as the place itself.
+    const heading =
+      loc.distanceFromCityKm !== null && loc.distanceFromCityKm > 0
+        ? `## Forecast ${formatDistanceKm(loc.distanceFromCityKm)} ${loc.bearingFromCity === null ? 'from' : `${loc.bearingFromCity} of`} ${place}`
+        : `## Forecast for ${place}`;
+    const elevation =
+      loc.gridElevationM === null
+        ? ''
+        : ` | **Grid Elevation:** ${formatElevation(loc.gridElevationM)}`;
     const lines = [
-      `## Forecast for ${escapeMarkdownInline(loc.city)}, ${escapeMarkdownInline(loc.state)}`,
-      `**Office:** ${escapeMarkdownInline(loc.office)} | **Time Zone:** ${escapeMarkdownInline(loc.timeZone)} | **Forecast Zone:** ${escapeMarkdownInline(loc.forecastZone)} | **County Zone:** ${escapeMarkdownInline(loc.county)}`,
+      heading,
+      `**Office:** ${escapeMarkdownInline(loc.office)} | **Time Zone:** ${escapeMarkdownInline(loc.timeZone)} | **Forecast Zone:** ${escapeMarkdownInline(loc.forecastZone)} | **County Zone:** ${escapeMarkdownInline(loc.county)}${elevation}`,
       `**Generated:** ${formatTimestamp(result.generatedAt, loc.timeZone)} | **Updated:** ${result.updateTime === null ? 'not reported' : formatTimestamp(result.updateTime, loc.timeZone)}`,
       '',
     ];
@@ -370,6 +468,7 @@ export const getForecastTool = tool('nws_get_forecast', {
         p.relativeHumidityPct != null ? ` | **Humidity:** ${p.relativeHumidityPct}%` : '';
       const dew =
         p.dewpointC != null ? ` | **Dewpoint:** ${cToF(p.dewpointC)}°F (${p.dewpointC}°C)` : '';
+      const gust = p.windGustKmh != null ? `, ${formatGust(p.windGustKmh)}` : '';
 
       const timeRange = `${formatTimestamp(p.startTime, loc.timeZone)} → ${formatTimestamp(p.endTime, loc.timeZone)}`;
       lines.push(`### ${escapeMarkdownInline(p.name)} — ${escapeMarkdownInline(p.shortForecast)}`);
@@ -379,7 +478,7 @@ export const getForecastTool = tool('nws_get_forecast', {
           ? `${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)} (${fToC(p.temperature)}°C)`
           : `${cToF(p.temperature)}°F (${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)})`;
       lines.push(
-        `**${tempDual}** | **Wind:** ${escapeMarkdownInline(p.windSpeed)} ${escapeMarkdownInline(p.windDirection)}${precip}${humidity}${dew}`,
+        `**${tempDual}** | **Wind:** ${escapeMarkdownInline(p.windSpeed)} ${escapeMarkdownInline(p.windDirection)}${gust}${precip}${humidity}${dew}`,
       );
       if (p.detailedForecast) {
         lines.push(escapeMarkdownInline(p.detailedForecast));

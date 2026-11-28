@@ -40,6 +40,8 @@ function fmt(
     precipitationLast3HoursMm: null,
     precipitationLast6HoursMm: null,
     cloudLayers: [],
+    stationElevationM: null,
+    rawMessage: '',
   };
   return getObservationsTool.format!({ ...base, ...overrides });
 }
@@ -362,6 +364,8 @@ describe('nws_get_observations format() — sparse payloads', () => {
       precipitationLast3HoursMm: null,
       precipitationLast6HoursMm: null,
       cloudLayers: [],
+      stationElevationM: null,
+      rawMessage: '',
     });
     const t = (blocks[0] as { type: 'text'; text: string }).text;
     expect(t).toContain('KTEST');
@@ -502,6 +506,45 @@ describe('nws_get_observations format() — exact output', () => {
       **Visibility:** 9.9 mi (16 km, 16000 m)
       **Precipitation:** 1 h: 0.13 in (3.3 mm), 3 h: 0.24 in (6.1 mm)
       **Clouds:** SCT at 1250m (4101 ft)"
+    `);
+  });
+
+  it('pins an undecoded report with its station position and raw report (issues #83, #87)', () => {
+    // PHNL 2026-11-28T00:53Z, resolved from coordinates 1.2 km away: NWS decoded the
+    // visibility and clouds and left the rest of the METAR null.
+    expect(
+      pinned({
+        stationId: 'PHNL',
+        stationName: 'Honolulu, Honolulu International Airport',
+        timeZone: 'Pacific/Honolulu',
+        textDescription: 'Mostly Cloudy',
+        temperatureC: null,
+        dewpointC: null,
+        windSpeedKmh: null,
+        windDirectionDeg: null,
+        barometricPressurePa: null,
+        relativeHumidityPct: null,
+        visibilityM: 16090,
+        cloudLayers: [
+          { amount: 'FEW', baseM: 760 },
+          { amount: 'SCT', baseM: 1370 },
+          { amount: 'BKN', baseM: 1830 },
+        ],
+        stationElevationM: 5,
+        stationDistanceKm: 1.2,
+        rawMessage:
+          'PHNL 280053Z 03011G20KT 10SM FEW025 SCT045 BKN060 24/13 A3003 RMK AO2 SLP169 T02440128',
+      }),
+    ).toMatchInlineSnapshot(`
+      "## Current Conditions — Honolulu, Honolulu International Airport (PHNL)
+      **Mostly Cloudy** | Observed: <observed> (Pacific/Honolulu)
+      **Station Elevation:** 5 m (16 ft)
+      **Station Distance:** 1.2 km (0.7 mi) from the requested point
+
+      **Wind:** Not available
+      **Visibility:** 10 mi (16.1 km, 16090 m)
+      **Clouds:** FEW at 760m (2493 ft), SCT at 1370m (4495 ft), BKN at 1830m (6004 ft)
+      **Raw report:** \`PHNL 280053Z 03011G20KT 10SM FEW025 SCT045 BKN060 24/13 A3003 RMK AO2 SLP169 T02440128\`"
     `);
   });
 

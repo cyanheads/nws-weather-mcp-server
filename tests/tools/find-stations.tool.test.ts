@@ -5,9 +5,11 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { encodeCursor } from '@cyanheads/mcp-ts-core/utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
+import { metrics } from '@opentelemetry/api';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FindStationsResult } from '@/services/nws/nws-service.js';
+import { recordCounters } from '../helpers/counter-recorder.js';
 
 const mockFindStations = vi.fn<() => Promise<FindStationsResult>>();
 
@@ -67,6 +69,8 @@ describe('nws_find_stations', () => {
     '{"offset":0.5,"limit":10}',
     '{"offset":1e999,"limit":10}',
     '{"offset":0,"limit":1e999}',
+    '{"offset":9007199254740992,"limit":10}',
+    '{"offset":0,"limit":9007199254740992}',
   ])('rejects malformed numeric cursor before lookup: %s', async (json) => {
     mockFindStations.mockResolvedValue(stationsResult);
     const result = await runToolContract(findStationsTool, {
@@ -81,7 +85,9 @@ describe('nws_find_stations', () => {
     expect(mockFindStations).not.toHaveBeenCalled();
   });
 
-  it('renders the invalid-cursor recovery with the parameter names as code spans', async () => {
+  // `decodeCursor` refuses every window that is not a safe integer, so a malformed
+  // token gets the decoder's recovery, never one of this tool's own.
+  it('renders the invalid-cursor recovery with the parameter name as a code span', async () => {
     const result = await runToolContract(findStationsTool, {
       latitude: 47.6,
       longitude: -122.3,
@@ -91,14 +97,14 @@ describe('nws_find_stations', () => {
       .map((block) => (block.type === 'text' ? block.text : ''))
       .join('\n');
     expect(text).toContain(
-      'Recovery: Omit `cursor` to restart from the nearest station, or pass the previous `nextCursor` unchanged.',
+      'Recovery: Omit `cursor` to start from the first page, or pass the next-page `cursor` from the previous response unchanged.',
     );
     expect(text).not.toContain('\\`');
     expect(result.structuredContent).toMatchObject({
       error: {
         data: {
           recovery: {
-            hint: 'Omit cursor to restart from the nearest station, or pass the previous nextCursor unchanged.',
+            hint: 'Omit cursor to start from the first page, or pass the next-page cursor from the previous response unchanged.',
           },
         },
       },
@@ -111,13 +117,13 @@ describe('nws_find_stations', () => {
       latitude: 47.6,
       longitude: -122.3,
       cursor: '   ',
-      limit: 51,
+      limit: 501,
     });
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent).toMatchObject({
       shown: 2,
-      requestedLimit: 51,
-      effectiveLimit: 50,
+      requestedLimit: 501,
+      effectiveLimit: 500,
     });
   });
   beforeEach(() => {
@@ -336,14 +342,28 @@ describe('nws_find_stations', () => {
       expect(enrichment.notice).toContain('past the end');
     });
 
-    it('clamps an oversized cursor page size to the 50-station bound', async () => {
-      mockFindStations.mockResolvedValue(stationList(73));
+    it('clamps an oversized cursor page size to the 500-station bound', async () => {
+      mockFindStations.mockResolvedValue(stationList(600));
 
       const { result, enrichment } = await page(10, encodeCursor({ offset: 0, limit: 1000 }));
 
-      expect(result.stations).toHaveLength(50);
-      expect(enrichment.shown).toBe(50);
-      expect(enrichment.totalCount).toBe(73);
+      expect(result.stations).toHaveLength(500);
+      expect(enrichment.shown).toBe(500);
+      expect(enrichment.totalCount).toBe(600);
+    });
+
+    it('continues a 0.12.1 cursor at the 50 stations it carries', async () => {
+      mockFindStations.mockResolvedValue(stationList(120));
+
+      const { result, enrichment } = await page(10, encodeCursor({ offset: 50, limit: 50 }));
+
+      expect(result.stations.map((s) => s.stationId)).toEqual(
+        Array.from({ length: 50 }, (_, index) => `K${String(50 + index).padStart(3, '0')}`),
+      );
+      expect(decodeCursor(enrichment.nextCursor as string, createMockContext())).toEqual({
+        offset: 100,
+        limit: 50,
+      });
     });
 
     it('rejects a malformed cursor with InvalidParams (-32602), per the MCP pagination spec', async () => {
@@ -370,7 +390,7 @@ describe('nws_find_stations', () => {
       expect(enrichment.shown).toBe(10);
     });
 
-    describe('limit past the 50-station cap (issue #53)', () => {
+    describe('limit past the 500-station cap (issues #53, #88)', () => {
       type Surfaces = {
         data: Record<string, unknown> & { stations: { stationId: string }[] };
         text: string;
@@ -390,32 +410,33 @@ describe('nws_find_stations', () => {
         };
       }
 
-      const CLAMP = 'Requested limit 51 exceeds the per-page cap of 50; this page holds up to 50.';
+      const CLAMP =
+        'Requested limit 501 exceeds the per-page cap of 500; this page holds up to 500.';
 
-      it('serves 50 of 60, discloses the clamp on both surfaces, and continues to the other 10', async () => {
-        mockFindStations.mockResolvedValue(stationList(60));
+      it('serves 500 of 560, discloses the clamp on both surfaces, and continues to the other 60', async () => {
+        mockFindStations.mockResolvedValue(stationList(560));
 
-        const first = await call({ limit: 51 });
+        const first = await call({ limit: 501 });
 
-        expect(first.data.stations).toHaveLength(50);
+        expect(first.data.stations).toHaveLength(500);
         expect(first.data).toMatchObject({
-          totalCount: 60,
-          shown: 50,
-          requestedLimit: 51,
-          effectiveLimit: 50,
+          totalCount: 560,
+          shown: 500,
+          requestedLimit: 501,
+          effectiveLimit: 500,
         });
         expect(first.data.nextCursor).toEqual(expect.any(String));
         // One notice: the clamp first, then the page's own continuation guidance.
-        const notice = `${CLAMP} Returning 50 of 60 nearby stations. Pass nextCursor back as cursor for the next page. Stations are contiguous within one response; the list is re-fetched on every call, so a later call can window an updated registry.`;
+        const notice = `${CLAMP} Returning 500 of 560 nearby stations. Pass nextCursor back as cursor for the next page. Stations are contiguous within one response; the list is re-fetched on every call, so a later call can window an updated registry.`;
         expect(first.data.notice).toBe(notice);
         expect(first.text).toContain(notice);
-        expect(first.text).toContain('**Requested Limit:** 51');
-        expect(first.text).toContain('**Applied Limit:** 50');
+        expect(first.text).toContain('**Requested Limit:** 501');
+        expect(first.text).toContain('**Applied Limit:** 500');
 
         const second = await call({ cursor: first.data.nextCursor });
 
         expect(second.data.stations.map((s) => s.stationId)).toEqual(
-          Array.from({ length: 10 }, (_, index) => `K0${50 + index}`),
+          Array.from({ length: 60 }, (_, index) => `K${500 + index}`),
         );
         expect(second.data).not.toHaveProperty('nextCursor');
         expect(second.data).not.toHaveProperty('notice');
@@ -429,26 +450,67 @@ describe('nws_find_stations', () => {
         const { data } = await call({ limit: 1_000_000 });
 
         expect(data.stations).toHaveLength(12);
-        expect(data).toMatchObject({ requestedLimit: 1_000_000, effectiveLimit: 50 });
+        expect(data).toMatchObject({ requestedLimit: 1_000_000, effectiveLimit: 500 });
         expect(data.notice).toBe(
-          'Requested limit 1000000 exceeds the per-page cap of 50; this page holds up to 50.',
+          'Requested limit 1000000 exceeds the per-page cap of 500; this page holds up to 500.',
         );
       });
 
       it('returns a limit within the cap exactly as before, with no clamp disclosure', async () => {
-        mockFindStations.mockResolvedValue(stationList(60));
+        mockFindStations.mockResolvedValue(stationList(560));
 
-        const { data, text } = await call({ limit: 50 });
+        const { data, text } = await call({ limit: 500 });
 
-        expect(data.stations).toHaveLength(50);
+        expect(data.stations).toHaveLength(500);
         expect(data).not.toHaveProperty('requestedLimit');
         expect(data).not.toHaveProperty('effectiveLimit');
         // The continuation guidance alone, with no clamp sentence ahead of it.
         expect(data.notice).toBe(
-          'Returning 50 of 60 nearby stations. Pass nextCursor back as cursor for the next page. Stations are contiguous within one response; the list is re-fetched on every call, so a later call can window an updated registry.',
+          'Returning 500 of 560 nearby stations. Pass nextCursor back as cursor for the next page. Stations are contiguous within one response; the list is re-fetched on every call, so a later call can window an updated registry.',
         );
         expect(text).not.toContain('**Requested Limit:**');
         expect(text).not.toContain('**Applied Limit:**');
+      });
+
+      it('returns all 73 stations of a metro grid cell at limit 500, with no clamp fields', async () => {
+        mockFindStations.mockResolvedValue(stationList(73));
+
+        const { data } = await call({ limit: 500 });
+
+        expect(data.stations).toHaveLength(73);
+        expect(data).toMatchObject({ totalCount: 73, shown: 73 });
+        for (const key of ['nextCursor', 'notice', 'requestedLimit', 'effectiveLimit'])
+          expect(data).not.toHaveProperty(key);
+      });
+
+      it('serves limit 501 on the same 73 stations as 500, disclosing the clamp', async () => {
+        mockFindStations.mockResolvedValue(stationList(73));
+
+        const { data } = await call({ limit: 501 });
+
+        expect(data.stations).toHaveLength(73);
+        expect(data).toMatchObject({ requestedLimit: 501, effectiveLimit: 500 });
+        expect(data.notice).toBe(CLAMP);
+        expect(data).not.toHaveProperty('nextCursor');
+      });
+
+      it('counts the clamp under this tool’s name', async () => {
+        const recorded = recordCounters();
+        mockFindStations.mockResolvedValue(stationList(12));
+
+        try {
+          await call({ limit: 501 });
+        } finally {
+          metrics.disable();
+        }
+
+        expect(recorded).toEqual([
+          {
+            name: 'nws.limit.clamped',
+            value: 1,
+            attributes: { 'mcp.tool.name': 'nws_find_stations' },
+          },
+        ]);
       });
 
       it('continues a cursor at its own page size when a different limit is sent with it, disclosing nothing', async () => {
@@ -531,5 +593,58 @@ describe('nws_find_stations', () => {
       const text = (blocks[0] as { type: 'text'; text: string }).text;
       expect(text).toContain('No stations found');
     });
+  });
+});
+
+describe('nws_find_stations with NWS_CLAMP_LIMITS=false', () => {
+  let strictTool: typeof findStationsTool;
+
+  beforeEach(async () => {
+    mockFindStations.mockReset();
+    vi.resetModules();
+    vi.stubEnv('NWS_CLAMP_LIMITS', 'false');
+    ({ findStationsTool: strictTool } = await import(
+      '@/mcp-server/tools/definitions/find-stations.tool.js'
+    ));
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('rejects a limit past the 500-station cap as invalid_arguments before the lookup', async () => {
+    const result = await runToolContract(strictTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      limit: 501,
+    });
+    const { error } = result.structuredContent as {
+      error: { code: number; data?: { reason?: string } };
+    };
+
+    expect(result.isError).toBe(true);
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.data?.reason).toBe('invalid_arguments');
+    expect(mockFindStations).not.toHaveBeenCalled();
+  });
+
+  it('serves a limit of 500 with no clamp fields', async () => {
+    mockFindStations.mockResolvedValue({
+      stations: Array.from({ length: 73 }, (_, index) => ({
+        ...stationsResult.stations[0]!,
+        stationId: `K${String(index).padStart(3, '0')}`,
+      })),
+    });
+
+    const result = await runToolContract(strictTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      limit: 500,
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ shown: 73, totalCount: 73 });
+    expect(result.structuredContent).not.toHaveProperty('requestedLimit');
+    expect(result.structuredContent).not.toHaveProperty('effectiveLimit');
   });
 });

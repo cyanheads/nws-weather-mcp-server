@@ -6,6 +6,7 @@
 
 import { type Context, z } from '@cyanheads/mcp-ts-core';
 import {
+  type ErrorFactoryOptions,
   JsonRpcErrorCode,
   McpError,
   notFound,
@@ -23,6 +24,16 @@ import {
 } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { interiorPoint } from './interior-point.js';
+import {
+  isMarineProductType,
+  MARINE_FILING_LOCATIONS,
+  type MarineProductType,
+  type MarineZone,
+  marineForecastHint,
+  marineProductRoutes,
+  marineSectionsArgument,
+} from './marine-products.js';
+import { latestUgcExpiry, partitionProduct, partMatches } from './product-sections.js';
 import type {
   AffectedZone,
   Alert,
@@ -40,15 +51,20 @@ import type {
   ZoneForecastPeriod,
 } from './types.js';
 import { ALERT_HAZARD_KEYS } from './types.js';
+import { peakWindGustKmh, readWindGustLayer } from './wind-gust.js';
 
 const BASE_URL = 'https://api.weather.gov';
 const POINTS_CACHE_TTL_MS = 3_600_000; // 1 hour — grid cells rarely change
 const MAX_RETRIES = 2;
 const RETRY_DELAY_MS = 2000;
 const REQUEST_TIMEOUT_MS = 10_000;
-/** Optional amounts share one deadline across attempts, body reads, and backoff. */
-const AMOUNTS_TIMEOUT_MS = 8_000;
-const AMOUNTS_FORECAST_TIMEOUT_MS = 55_000;
+/**
+ * The deadline of an optional side read (the forecast grid, the zone source check),
+ * shared across every request, attempt, body read, and backoff inside it.
+ */
+const BEST_EFFORT_TIMEOUT_MS = 8_000;
+/** The whole of a forecast call that opted into grid layers (amounts or gusts). */
+const GRID_FORECAST_TIMEOUT_MS = 55_000;
 
 const AMOUNT_LAYERS = ['quantitativePrecipitation', 'snowfallAmount', 'iceAccumulation'] as const;
 const amountLayerSchema = z.object({
@@ -93,9 +109,15 @@ function parseAffectedZone(url: string): AffectedZone {
   return { code, type };
 }
 
-/** Truncate coordinate to 4 decimal places per NWS API requirement. */
+/**
+ * Truncate a coordinate to the 4 decimal places NWS serves `/points` at, by cutting
+ * its decimal digits. `Math.trunc(n * 10000)` would cut one place low wherever the
+ * product lands just under an integer (39.7392 * 10000 is 397391.99999999994), and
+ * send the point to a neighboring grid cell.
+ */
 function truncateCoord(n: number): number {
-  return Math.trunc(n * 10000) / 10000;
+  const [whole, fraction = ''] = n.toFixed(10).split('.');
+  return Number(`${whole}.${fraction.slice(0, 4)}`);
 }
 
 /** Build cache key for /points resolution. */
@@ -110,14 +132,51 @@ const CANCELLED_MESSAGE = 'NWS API request cancelled — the caller disconnected
 
 /**
  * Problem type NWS returns (HTTP 404) for a marine gridpoint forecast and for an
- * offshore marine zone's text forecast. A coastal marine zone without a text
- * forecast (Great Lakes, most Alaska, Guam, American Samoa) answers a generic
- * `NotFound` instead; coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ serve one.
+ * offshore marine zone's zone forecast. A coastal marine zone without a zone forecast
+ * (Great Lakes, most Alaska, Guam, American Samoa) answers a generic `NotFound`
+ * instead; coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually serve one. Both
+ * kinds usually have their text forecast in a marine product (`marine-products.ts`).
  */
 const MARINE_FORECAST_NOT_SUPPORTED = 'MarineForecastNotSupported';
 
 /** Zone record `properties.type` values that mark a marine forecast zone; land zones are `public`. */
 const MARINE_ZONE_TYPES: ReadonlySet<unknown> = new Set(['coastal', 'offshore']);
+
+/** The zone record (`/zones/forecast/{id}`) fields the zone tools branch on. */
+interface ZoneRecordFields {
+  /**
+   * The location code the zone's office files its products under (`STO`; `ALU` for
+   * an Anchorage West zone). NWS's zone schema deprecates `cwa` and `forecastOffices`.
+   */
+  readonly gridIdentifier: string | undefined;
+  /** `public` for a land zone; `coastal` or `offshore` for a marine one. */
+  readonly type: string | undefined;
+}
+
+const zoneRecordFieldsSchema = z.object({
+  type: z.string().optional().catch(undefined),
+  gridIdentifier: z.string().min(1).optional().catch(undefined),
+});
+
+/** Read a zone record body's branch fields; a missing or unreadable field is undefined. */
+function readZoneRecordFields(record: Record<string, unknown>): ZoneRecordFields {
+  const parsed = zoneRecordFieldsSchema.safeParse(record.properties);
+  if (!parsed.success) return { type: undefined, gridIdentifier: undefined };
+  return { type: parsed.data.type, gridIdentifier: parsed.data.gridIdentifier };
+}
+
+/**
+ * A probed marine record as the marine product route reads it: an offshore record by
+ * its zone prefix, a coastal one by its `gridIdentifier`. Undefined for a record whose
+ * `gridIdentifier` is missing or not a location token, which routes nowhere.
+ */
+function probedMarineZone(zoneId: string, record: ZoneRecordFields): MarineZone | undefined {
+  const { gridIdentifier } = record;
+  if (gridIdentifier === undefined || !PATH_ID_PATTERN.test(gridIdentifier)) return;
+  return record.type === 'offshore'
+    ? { kind: 'offshore', zoneId }
+    : { kind: 'coastal', zoneId, gridIdentifier };
+}
 
 /**
  * Every NWS zone, station, and office ID is a plain alphanumeric token. A caller ID
@@ -147,11 +206,15 @@ type NotFoundFactory = (message: string, problemType: string | undefined) => Err
 /**
  * The `marine_forecast_unsupported` failure `nws_get_forecast` and
  * `nws_get_zone_forecast` both declare: NWS serves no point forecast for marine
- * areas, and no zone text forecast for some marine zones. The framework fills the
- * recovery hint from the calling tool's contract entry for this reason.
+ * areas, and no zone forecast for some marine zones. Without a `recovery` in `data`,
+ * the framework fills the hint from the calling tool's contract entry for this reason.
  */
-function marineForecastUnsupported(message: string, data: Record<string, unknown>): McpError {
-  return notFound(message, { ...data, reason: 'marine_forecast_unsupported' });
+function marineForecastUnsupported(
+  message: string,
+  data: Record<string, unknown>,
+  options?: ErrorFactoryOptions,
+): McpError {
+  return notFound(message, { ...data, reason: 'marine_forecast_unsupported' }, options);
 }
 
 /** The fields of an NWS RFC 7807 problem document a call site can key on. */
@@ -241,18 +304,25 @@ function isRetryableNwsError(error: unknown): boolean {
   return defaultIsTransient(error);
 }
 
-async function fetchNwsResponse(url: string, ctx: Context): Promise<Response> {
+/** One NWS request attempt: the response and its whole body, both read under the attempt's timeout. */
+async function fetchNwsResponse(
+  url: string,
+  ctx: Context,
+): Promise<{ response: Response; text: string }> {
   const { userAgent } = getServerConfig();
   const signal = AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), ctx.signal]);
 
   try {
-    return await fetch(url, {
+    const response = await fetch(url, {
       headers: {
         'User-Agent': userAgent,
         Accept: 'application/geo+json',
       },
       signal,
     });
+    // The attempt's signal also governs the body stream, so a body that stalls past
+    // the timeout or outlives the caller fails here and is classified as below.
+    return { response, text: await response.text() };
   } catch (error) {
     /**
      * This path does not go through `fetchWithTimeout`, so the framework's own
@@ -325,8 +395,7 @@ function nwsFetch<T>(
         ctx.log.info('Retrying NWS request', { url, attempt: attempts - 1 });
       }
 
-      const response = await fetchNwsResponse(url, ctx);
-      const text = await response.text();
+      const { response, text } = await fetchNwsResponse(url, ctx);
 
       if (response.ok) {
         return parseNwsJson<T>(text, url);
@@ -349,10 +418,10 @@ function nwsFetch<T>(
         );
       }
 
-      // Body already consumed via `response.text()` above — captureBody: false
-      // avoids the helper trying to read it again. The helper classifies the
-      // whole 5xx range as ServiceUnavailable, which keeps NWS's well-known
-      // transient 500s (especially grid forecast endpoints) retryable.
+      // Body already consumed by `fetchNwsResponse` — captureBody: false
+      // avoids the helper trying to read it again. The helper maps 504 to
+      // Timeout and every other 5xx to ServiceUnavailable, both transient, which
+      // keeps NWS's well-known 500s (especially grid forecast endpoints) retryable.
       throw await httpErrorFromResponse(response, {
         service: 'NWS',
         data: { url },
@@ -396,6 +465,41 @@ function nwsFetch<T>(
       { cause: error },
     );
   });
+}
+
+/** A best-effort side read's outcome: its value, or the failure it was dropped for. */
+type BestEffortRead<T> =
+  | { readonly ok: true; readonly value: T }
+  | { readonly ok: false; readonly error: McpError };
+
+/**
+ * Run an optional upstream read beside a call's main answer, under one deadline
+ * shared by every request, attempt, body read, and backoff inside `read`.
+ * Every upstream failure (unreachable, throttled, refused, timed out, missing,
+ * unusable) and the deadline itself resolve `{ ok: false }`, so the call still
+ * answers and discloses the gap. A side read's URL comes from upstream data, or the
+ * read runs only after the main read answered the same input, so a refusal (a 400
+ * or 403) is an upstream fault there, never the caller's. The caller's cancellation
+ * and programmer errors propagate.
+ *
+ * @param ctx - The call's context; its signal may also carry an outer deadline, which
+ *   cuts the read like its own.
+ * @param callerSignal - The tool call's own signal. Its abort is never absorbed as a
+ *   degraded read.
+ */
+async function readBestEffort<T>(
+  ctx: Context,
+  callerSignal: AbortSignal,
+  read: (readCtx: Context) => Promise<T>,
+): Promise<BestEffortRead<T>> {
+  const deadline = AbortSignal.timeout(BEST_EFFORT_TIMEOUT_MS);
+  try {
+    const value = await read({ ...ctx, signal: AbortSignal.any([ctx.signal, deadline]) });
+    return { ok: true, value };
+  } catch (error) {
+    if (callerSignal.aborted || !(error instanceof McpError)) throw error;
+    return { ok: false, error };
+  }
 }
 
 /**
@@ -442,6 +546,37 @@ function pointOutsideCoverage(point: string): BadRequestFactory {
   };
 }
 
+/** A quantity in the one unit NWS reports it in; another unit, or no value, reads as unknown. */
+const quantityIn = (unitCode: string) =>
+  z
+    .object({ unitCode: z.literal(unitCode), value: z.number() })
+    .optional()
+    .catch(undefined);
+
+/**
+ * `/points` `relativeLocation`: the place NWS names for the point, the distance (m) from
+ * the place's boundary to the point, and the bearing (degrees) from the place to the
+ * point — distance and bearing both 0 for a point inside the place. A missing or
+ * unreadable field reads as unknown without discarding the others.
+ */
+const relativeLocationSchema = z.object({
+  properties: z.object({
+    city: z.string().optional().catch(undefined),
+    state: z.string().optional().catch(undefined),
+    distance: quantityIn('wmoUnit:m'),
+    bearing: quantityIn('wmoUnit:degree_(angle)'),
+  }),
+});
+
+/** A record's `elevation` in meters: a forecast's grid cell, or an observation's station. */
+const elevationSchema = z.object({ elevation: quantityIn('wmoUnit:m') });
+
+/** A record's `elevation`; undefined when NWS sends none, or none that is a number in meters. */
+function readElevation(properties: unknown) {
+  const parsed = elevationSchema.safeParse(properties);
+  return parsed.success ? parsed.data.elevation : undefined;
+}
+
 /** Resolve coordinates to NWS grid metadata, cached in-process. */
 async function resolvePoints(lat: number, lon: number, ctx: Context): Promise<PointsMetadata> {
   const key = pointsCacheKey(lat, lon);
@@ -470,8 +605,6 @@ async function resolvePoints(lat: number, lon: number, ctx: Context): Promise<Po
   });
 
   const props = data.properties as Record<string, unknown>;
-  const relativeLocation = (props.relativeLocation as Record<string, unknown>)
-    ?.properties as Record<string, string>;
 
   const forecastUrl = props.forecast as string | undefined;
   const forecastHourlyUrl = props.forecastHourly as string | undefined;
@@ -502,6 +635,11 @@ async function resolvePoints(lat: number, lon: number, ctx: Context): Promise<Po
     });
   }
 
+  const relativeLocation = relativeLocationSchema.safeParse(props.relativeLocation);
+  const place = relativeLocation.success ? relativeLocation.data.properties : undefined;
+  const distanceFromCityKm =
+    place?.distance === undefined ? null : Math.round(place.distance.value / 100) / 10;
+
   const metadata: PointsMetadata = {
     kind: 'gridded',
     office: props.gridId as string,
@@ -512,8 +650,14 @@ async function resolvePoints(lat: number, lon: number, ctx: Context): Promise<Po
     forecastGridDataUrl:
       typeof props.forecastGridData === 'string' ? props.forecastGridData : undefined,
     observationStationsUrl,
-    city: relativeLocation?.city ?? '',
-    state: relativeLocation?.state ?? '',
+    city: place?.city ?? '',
+    state: place?.state ?? '',
+    distanceFromCityKm,
+    // A point inside the place (distance 0) has no direction from it.
+    bearingFromCity:
+      distanceFromCityKm !== null && distanceFromCityKm > 0 && place?.bearing !== undefined
+        ? bearingToCompass(place.bearing.value)
+        : null,
     timeZone: props.timeZone as string,
     forecastZone,
     county: extractZoneCode((props.county as string) ?? ''),
@@ -555,6 +699,96 @@ function parseForecastPeriods(data: Record<string, unknown>): ForecastResponse {
     generatedAt: props.generatedAt as string,
     updateTime: (props.updateTime as string | undefined) ?? null,
     periods,
+  };
+}
+
+/** A forecast's grid-cell elevation in whole meters, or null when NWS sends none in meters. */
+function parseGridElevationM(properties: unknown): number | null {
+  const elevation = readElevation(properties);
+  return elevation === undefined ? null : Math.round(elevation.value);
+}
+
+/** The forecast grid as a call that opted into grid layers read it. */
+type ForecastGrid =
+  | { readonly kind: 'read'; readonly body: unknown }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'no_url' };
+
+/** Read the forecast grid once for every layer a call opted into, within its own budget. */
+async function readForecastGrid(
+  gridUrl: string | undefined,
+  ctx: Context,
+  callerSignal: AbortSignal,
+): Promise<ForecastGrid> {
+  if (!gridUrl) return { kind: 'no_url' };
+  const read = await readBestEffort(ctx, callerSignal, (readCtx) =>
+    nwsFetch<unknown>(gridUrl, readCtx),
+  );
+  return read.ok ? { kind: 'read', body: read.value } : { kind: 'unavailable' };
+}
+
+/** The amount fields of a call that asked for amounts, from the grid it read. */
+function forecastAmounts(
+  grid: ForecastGrid,
+): Pick<ForecastResult, 'precipitationAmounts' | 'amountsUpdateTime' | 'amountsNotice'> {
+  if (grid.kind === 'no_url') {
+    return {
+      amountsNotice: 'Precipitation amounts unavailable: NWS supplied no forecastGridData URL.',
+    };
+  }
+  const parsed = grid.kind === 'read' ? gridAmountsSchema.safeParse(grid.body) : undefined;
+  if (!parsed?.success) {
+    return {
+      amountsNotice:
+        'Precipitation amounts unavailable from NWS; the main forecast is still available. Retry include_amounts on a later call.',
+    };
+  }
+  const props = parsed.data.properties;
+  const missing = AMOUNT_LAYERS.filter((layer) => props[layer] === undefined);
+  return {
+    precipitationAmounts: AMOUNT_LAYERS.flatMap((layer) => {
+      const value = props[layer];
+      return value === undefined ? [] : [{ layer, uom: value.uom ?? null, values: value.values }];
+    }),
+    amountsUpdateTime: props.updateTime ?? null,
+    ...(missing.length
+      ? { amountsNotice: `NWS grid amounts omit these layers: ${missing.join(', ')}.` }
+      : {}),
+  };
+}
+
+/**
+ * The forecast with each period's peak gust, or unchanged with the notice naming why the
+ * grid gave none. A period's gust comes from its own start and end, so a page cut from
+ * anywhere in the period array carries the right values.
+ */
+function forecastWithGusts(
+  grid: ForecastGrid,
+  forecast: ForecastResponse,
+): Pick<ForecastResult, 'forecast' | 'gustsNotice'> {
+  if (grid.kind === 'no_url') {
+    return {
+      forecast,
+      gustsNotice: 'Wind gusts unavailable: NWS supplied no forecastGridData URL.',
+    };
+  }
+  if (grid.kind === 'unavailable') {
+    return {
+      forecast,
+      gustsNotice:
+        'Wind gusts unavailable from NWS; the main forecast is still available. Retry include_gusts on a later call.',
+    };
+  }
+  const layer = readWindGustLayer(grid.body);
+  if (!layer.ok) return { forecast, gustsNotice: layer.notice };
+  return {
+    forecast: {
+      ...forecast,
+      periods: forecast.periods.map((period) => ({
+        ...period,
+        windGustKmh: peakWindGustKmh(layer.intervals, period.startTime, period.endTime),
+      })),
+    },
   };
 }
 
@@ -736,6 +970,10 @@ function parseObservation(
       base: (l.base as NwsValue) ?? nullValue,
       amount: (l.amount as string) ?? 'CLR',
     })),
+    // Parsed, not cast: the tool rounds the value into a number field.
+    elevation: readElevation(props) ?? nullValue,
+    // Verbatim. NWS sends "" for a station that files no raw report; an absent key reads the same.
+    rawMessage: typeof props.rawMessage === 'string' ? props.rawMessage : '',
   };
 }
 
@@ -826,7 +1064,10 @@ function bearingToCompass(deg: number): string {
 export interface ForecastResult {
   readonly amountsNotice?: string;
   readonly amountsUpdateTime?: string | null;
+  /** Each period carries `windGustKmh` only when gusts were asked for and usable. */
   readonly forecast: ForecastResponse;
+  /** Why requested gusts are missing from every period; absent when they were not asked for. */
+  readonly gustsNotice?: string;
   readonly location: {
     city: string;
     state: string;
@@ -834,8 +1075,19 @@ export interface ForecastResult {
     timeZone: string;
     forecastZone: string;
     county: string;
+    distanceFromCityKm: number | null;
+    bearingFromCity: string | null;
+    gridElevationM: number | null;
   };
   readonly precipitationAmounts?: PrecipitationAmount[];
+}
+
+/** The optional forecast-grid layers a forecast call asks for; one grid request serves both. */
+export interface ForecastGridLayers {
+  /** The native quantitativePrecipitation, snowfallAmount, and iceAccumulation intervals. */
+  readonly amounts?: boolean;
+  /** Each period's peak windGust. */
+  readonly gusts?: boolean;
 }
 
 export interface AlertSearchResult {
@@ -880,6 +1132,12 @@ export interface AlertWindowQuery extends AlertFilters {
 
 export interface ObservationResult {
   readonly observation: Observation;
+  /**
+   * Great-circle km from the requested point to the station, to 0.1 km as `findStations`
+   * rounds it: present only when the station was resolved from coordinates, absent when
+   * one was named by ID or its listed coordinates are not numbers.
+   */
+  readonly stationDistanceKm?: number;
 }
 
 export interface ObservationHistoryResult {
@@ -911,35 +1169,94 @@ export interface FindStationsResult {
   readonly stations: readonly StationResult[];
 }
 
-export interface OfficeDiscussionResult {
-  readonly issuanceTime: string;
-  readonly issuingOffice: string;
-  readonly productCode: string;
-  readonly productName: string;
-  readonly productText: string;
-  readonly wmoCollectiveId: string;
+/** A text product body (`/products/{id}`, `/products/types/{type}/locations/{location}/latest`). */
+const textProductSchema = z.object({
+  issuanceTime: z.string(),
+  issuingOffice: z.string(),
+  productCode: z.string(),
+  productName: z.string(),
+  productText: z.string(),
+  wmoCollectiveId: z.string(),
+});
+
+export type OfficeDiscussionResult = Readonly<z.infer<typeof textProductSchema>>;
+
+/** Parse a text product body; one missing any of its fields is unusable (SerializationError). */
+function readTextProduct(body: unknown, url: string): OfficeDiscussionResult {
+  const parsed = textProductSchema.safeParse(body);
+  if (!parsed.success) {
+    throw serializationError('NWS text product response is missing product fields.', { url });
+  }
+  return parsed.data;
 }
+
+/** The narrative product a served zone forecast's text comes from. */
+export type ZoneSourceProductType = 'ZFP' | 'CWF';
+
+/** The product type a zone forecast's text comes from, by zone record `type`. */
+const ZONE_SOURCE_PRODUCT_TYPES: ReadonlyMap<unknown, ZoneSourceProductType> = new Map([
+  ['public', 'ZFP'],
+  ['coastal', 'CWF'],
+]);
+
+/** Retries per source-check read: one rides out a transient blip; the deadline bounds the rest. */
+const SOURCE_CHECK_RETRIES = 1;
+
+/** `/zones/forecast?id=` answer: the zone's record without its geometry (a full record runs to ~740 KB). */
+const zoneFeatureSchema = z.object({ properties: z.unknown() });
+const zoneRecordListSchema = z.object({
+  features: z.tuple([zoneFeatureSchema], zoneFeatureSchema),
+});
+
+/**
+ * What the success-path source check read for a zone forecast; the tool turns it into
+ * a verdict against `updated` as it corrects it.
+ */
+export type ZoneSourceCheck =
+  /** The zone record did not arrive in time or was unusable. */
+  | { readonly status: 'record_unread' }
+  /** The zone record names no product type this check reads (ZFP, CWF) or no filing location. */
+  | { readonly status: 'unlocated' }
+  /** The newest product of the zone's type under its location did not arrive in time or was unusable. */
+  | {
+      readonly status: 'product_unread';
+      readonly location: string;
+      readonly productType: ZoneSourceProductType;
+    }
+  | {
+      readonly status: 'read';
+      /** Latest UGC expiry (epoch ms) of the product's segments covering the zone; undefined when none does. */
+      readonly expiresAt: number | undefined;
+      readonly issuanceTime: string;
+      readonly location: string;
+      readonly productType: ZoneSourceProductType;
+    };
 
 export interface ZoneForecastResult {
   readonly periods: readonly ZoneForecastPeriod[];
+  readonly sourceCheck: ZoneSourceCheck;
   readonly updated: string;
   readonly zoneId: string;
 }
 
 export class NwsService {
-  /** Get forecast (standard or hourly) for coordinates. */
+  /**
+   * Get forecast (standard or hourly) for coordinates. A call that asks for grid layers
+   * reads the forecast grid once for all of them, and runs whole under a 55-second deadline.
+   */
   async getForecast(
     lat: number,
     lon: number,
     hourly: boolean,
     ctx: Context,
-    includeAmounts = false,
+    layers: ForecastGridLayers = {},
   ): Promise<ForecastResult> {
-    if (!includeAmounts) return this.fetchForecast(lat, lon, hourly, ctx, false, ctx.signal);
-    const deadline = AbortSignal.timeout(AMOUNTS_FORECAST_TIMEOUT_MS);
+    if (!layers.amounts && !layers.gusts)
+      return this.fetchForecast(lat, lon, hourly, ctx, layers, ctx.signal);
+    const deadline = AbortSignal.timeout(GRID_FORECAST_TIMEOUT_MS);
     const operationContext = { ...ctx, signal: AbortSignal.any([ctx.signal, deadline]) };
     try {
-      return await this.fetchForecast(lat, lon, hourly, operationContext, true, ctx.signal);
+      return await this.fetchForecast(lat, lon, hourly, operationContext, layers, ctx.signal);
     } catch (error) {
       if (
         !ctx.signal.aborted &&
@@ -949,7 +1266,7 @@ export class NwsService {
       ) {
         throw timeout(
           'NWS forecast request exceeded its 55-second deadline. Retry in a few seconds.',
-          { timeoutMs: AMOUNTS_FORECAST_TIMEOUT_MS },
+          { timeoutMs: GRID_FORECAST_TIMEOUT_MS },
           { cause: error },
         );
       }
@@ -962,7 +1279,7 @@ export class NwsService {
     lon: number,
     hourly: boolean,
     ctx: Context,
-    includeAmounts: boolean,
+    layers: ForecastGridLayers,
     callerSignal: AbortSignal,
   ): Promise<ForecastResult> {
     const points = await resolvePoints(lat, lon, ctx);
@@ -972,7 +1289,7 @@ export class NwsService {
         `Coordinates (${truncateCoord(lat)}, ${truncateCoord(lon)}) are in ${where}; NWS publishes no point forecast for marine areas.`,
         { latitude: lat, longitude: lon, forecastZone: points.forecastZone },
       );
-    // Every sampled point beyond the grid lies in an offshore zone, which has no zone text forecast either.
+    // Every sampled point beyond the grid lies in an offshore zone: no zone forecast either, but usually an OFF segment.
     if (points.kind === 'gridless_marine') {
       throw marineUnsupported(
         `offshore marine zone ${points.forecastZone}, beyond the NWS forecast grid`,
@@ -1004,75 +1321,25 @@ export class NwsService {
     );
 
     const forecast = parseForecastPeriods(data);
-    let amounts: Pick<
-      ForecastResult,
-      'precipitationAmounts' | 'amountsUpdateTime' | 'amountsNotice'
-    > = {};
-    if (includeAmounts) {
-      if (!points.forecastGridDataUrl) {
-        amounts = {
-          amountsNotice: 'Precipitation amounts unavailable: NWS supplied no forecastGridData URL.',
-        };
-      } else {
-        const deadline = AbortSignal.timeout(AMOUNTS_TIMEOUT_MS);
-        const amountContext = { ...ctx, signal: AbortSignal.any([ctx.signal, deadline]) };
-        try {
-          const raw = await nwsFetch<unknown>(points.forecastGridDataUrl, amountContext);
-          const parsed = gridAmountsSchema.safeParse(raw);
-          if (!parsed.success) throw serializationError('NWS grid amounts response is unusable.');
-          const props = parsed.data.properties;
-          const missing = AMOUNT_LAYERS.filter((layer) => props[layer] === undefined);
-          amounts = {
-            precipitationAmounts: AMOUNT_LAYERS.flatMap((layer) => {
-              const value = props[layer];
-              return value === undefined
-                ? []
-                : [{ layer, uom: value.uom ?? null, values: value.values }];
-            }),
-            amountsUpdateTime: props.updateTime ?? null,
-            ...(missing.length
-              ? { amountsNotice: `NWS grid amounts omit these layers: ${missing.join(', ')}.` }
-              : {}),
-          };
-        } catch (error) {
-          if (callerSignal.aborted) throw error;
-          const availableFailure =
-            error instanceof McpError &&
-            [
-              JsonRpcErrorCode.ServiceUnavailable,
-              JsonRpcErrorCode.Timeout,
-              JsonRpcErrorCode.SerializationError,
-              JsonRpcErrorCode.NotFound,
-              JsonRpcErrorCode.RateLimited,
-            ].includes(error.code);
-          if (
-            !availableFailure &&
-            !(
-              (deadline.aborted || ctx.signal.aborted) &&
-              error instanceof McpError &&
-              error.code === JsonRpcErrorCode.RequestCancelled
-            )
-          )
-            throw error;
-          amounts = {
-            amountsNotice:
-              'Precipitation amounts unavailable from NWS; the main forecast is still available. Retry include_amounts on a later call.',
-          };
-        }
-      }
-    }
+    // Distance and bearing ride the cached /points metadata, elevation this response: no request.
+    const location = {
+      city: points.city,
+      state: points.state,
+      office: points.office,
+      timeZone: points.timeZone,
+      forecastZone: points.forecastZone,
+      county: points.county,
+      distanceFromCityKm: points.distanceFromCityKm,
+      bearingFromCity: points.bearingFromCity,
+      gridElevationM: parseGridElevationM(data.properties),
+    };
+    if (!layers.amounts && !layers.gusts) return { location, forecast };
 
+    const grid = await readForecastGrid(points.forecastGridDataUrl, ctx, callerSignal);
     return {
-      location: {
-        city: points.city,
-        state: points.state,
-        office: points.office,
-        timeZone: points.timeZone,
-        forecastZone: points.forecastZone,
-        county: points.county,
-      },
-      forecast,
-      ...amounts,
+      location,
+      ...(layers.amounts ? forecastAmounts(grid) : {}),
+      ...(layers.gusts ? forecastWithGusts(grid, forecast) : { forecast }),
     };
   }
 
@@ -1270,20 +1537,21 @@ export class NwsService {
     // A point beyond the grid has no station list to follow — no stations nearby.
     const stations =
       points.kind === 'gridded' ? await this.fetchStations(points.observationStationsUrl, ctx) : [];
-    const nearestStation = stations
+    const nearest = stations
       .map((station) => ({
         station,
         distance: haversine(lat, lon, station.coordinates[1], station.coordinates[0]),
       }))
-      .sort((a, b) => a.distance - b.distance)[0]?.station;
+      .sort((a, b) => a.distance - b.distance)[0];
 
-    if (!nearestStation) {
+    if (!nearest) {
       throw notFound('No observation stations found near this location.', {
         latitude: lat,
         longitude: lon,
         reason: 'no_stations_nearby',
       });
     }
+    const nearestStation = nearest.station;
     const stationId = nearestStation.stationId;
     const stationName = nearestStation.name;
 
@@ -1304,7 +1572,9 @@ export class NwsService {
         reason: 'no_observations',
       });
     }
-    return { observation };
+    // A station whose listed coordinates are not numbers has no distance to report.
+    if (!Number.isFinite(nearest.distance)) return { observation };
+    return { observation, stationDistanceKm: Math.round(nearest.distance * 10) / 10 };
   }
 
   /**
@@ -1418,7 +1688,7 @@ export class NwsService {
   }
 
   /**
-   * Get the latest narrative product (e.g., AFD, HWO) from a Weather Forecast Office.
+   * Get the latest narrative product (e.g., AFD, HWO, CWF) filed under a location code.
    * Two-hop: (1) list products for office/type — newest first; (2) fetch full product by ID.
    * An empty @graph is ambiguous — both an unknown office and a valid office with no
    * current product of that type return HTTP 200 with `{"@graph":[]}`. When it's empty,
@@ -1426,7 +1696,10 @@ export class NwsService {
    * the error message. Episodic types (SPS, HWO) are commonly empty for valid offices;
    * routine types (AFD, ZFP) are empty when the office files them under another location
    * code (Anchorage's ZFP lives under AER and ALU, not AFC). FWF is filed only under WFO
-   * codes, so an empty FWF list means the office issues none (e.g., AFC).
+   * codes, so an empty FWF list means the office issues none (e.g., AFC). The marine
+   * types (CWF, NSH, GLF, OFF) are filed under lake and marine center codes as well as
+   * WFO codes, which /offices does not know, so their empty list names where the type
+   * is filed with no probe.
    */
   async getOfficeDiscussion(
     office: string,
@@ -1446,7 +1719,20 @@ export class NwsService {
         },
       );
     // `productType` is already constrained to an enum by the tool schema.
-    if (!PATH_ID_PATTERN.test(office)) throw unknownOffice();
+    const marine = isMarineProductType(productType) ? productType : undefined;
+    const marineNotFiled = (type: MarineProductType) =>
+      notFound(
+        `No ${type} is on file under location code "${office}". ${MARINE_FILING_LOCATIONS[type]}`,
+        {
+          office,
+          productType,
+          reason: 'no_products',
+          recovery: {
+            hint: `Retry with one of the location codes this error names, or call nws_get_zone_forecast with the marine zone code: when NWS serves no zone forecast for the zone, its error names the product and location that carry it.`,
+          },
+        },
+      );
+    if (!PATH_ID_PATTERN.test(office)) throw marine ? marineNotFiled(marine) : unknownOffice();
 
     const listUrl = `${BASE_URL}/products/types/${productType}/locations/${office}`;
     ctx.log.info('Fetching product list', { office, productType });
@@ -1455,6 +1741,8 @@ export class NwsService {
     const graph = (listData['@graph'] as ProductListEntry[] | undefined) ?? [];
 
     if (graph.length === 0) {
+      // A lake or marine center code is not an office, so /offices cannot settle it.
+      if (marine) throw marineNotFiled(marine);
       if (!(await this.probeRecord(`${BASE_URL}/offices/${office}`, ctx))) throw unknownOffice();
       if (productType === 'HWO' || productType === 'SPS') {
         throw notFound(
@@ -1504,16 +1792,7 @@ export class NwsService {
     const productUrl = `${BASE_URL}/products/${latest.id}`;
     ctx.log.info('Fetching product detail', { id: latest.id });
 
-    const detail = await nwsFetch<Record<string, unknown>>(productUrl, ctx, MAX_RETRIES);
-
-    return {
-      issuanceTime: detail.issuanceTime as string,
-      issuingOffice: detail.issuingOffice as string,
-      productCode: detail.productCode as string,
-      productName: detail.productName as string,
-      productText: detail.productText as string,
-      wmoCollectiveId: detail.wmoCollectiveId as string,
-    };
+    return readTextProduct(await nwsFetch<unknown>(productUrl, ctx, MAX_RETRIES), productUrl);
   }
 
   /**
@@ -1541,18 +1820,28 @@ export class NwsService {
   async getZoneForecast(zoneId: string, ctx: Context): Promise<ZoneForecastResult> {
     // The tool's contract owns every recovery text below: each throw carries only
     // its reason, and the framework fills the matching contract hint, so there is
-    // one copy rather than a second that drifts from the first. The one exception
-    // is zone_forecast_unavailable with a point inside the zone, whose hint names it.
+    // one copy rather than a second that drifts from the first. The exceptions name
+    // what the contract cannot: a point inside the zone for zone_forecast_unavailable,
+    // and the marine product that carries the zone for marine_forecast_unsupported.
     const zoneNotFound = () =>
       notFound(
         `Zone "${zoneId}" is not an NWS forecast zone. Provide a forecast zone code (e.g., "WAZ315"). Forecast zone codes are returned by nws_get_forecast (the "forecastZone" field), nws_find_stations (the "forecastZone" column), and nws_search_alerts as "affectedZones" entries with type "forecast" — county zones have no text forecast product. A fire zone from an alert has its forecast in a segment of the office's Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the alert's "office" field, product_type "FWF", and sections set to the zone code.`,
         { zoneId, reason: 'zone_not_found' },
       );
-    const marineZoneUnsupported = () =>
-      marineForecastUnsupported(
-        `Zone "${zoneId}" is a marine zone with no text forecast from NWS; text forecast availability varies across marine zones.`,
-        { zoneId },
+    /**
+     * The hint names the marine product that usually carries the zone's text forecast;
+     * a zone the route table has no row for, or none to route, keeps the contract recovery.
+     */
+    const marineZoneUnsupported = (zone: MarineZone | undefined) => {
+      const message = `Zone "${zoneId}" is a marine zone NWS serves no zone forecast for; its text forecast is usually a segment of a marine product.`;
+      const routes = zone ? marineProductRoutes(zone) : [];
+      if (routes.length === 0) return marineForecastUnsupported(message, { zoneId });
+      return marineForecastUnsupported(
+        message,
+        { zoneId, recovery: { hint: marineForecastHint(zoneId, routes) } },
+        { literals: [marineSectionsArgument(zoneId)] },
       );
+    };
     if (!PATH_ID_PATTERN.test(zoneId)) throw zoneNotFound();
 
     const zonePath = `${BASE_URL}/zones/forecast/${zoneId}`;
@@ -1573,7 +1862,10 @@ export class NwsService {
       MAX_RETRIES,
       DEFAULT_NOT_FOUND,
       (_message, problemType) => {
-        if (problemType === MARINE_FORECAST_NOT_SUPPORTED) return marineZoneUnsupported();
+        // Offshore zones answer this way, before any record: they route by prefix.
+        if (problemType === MARINE_FORECAST_NOT_SUPPORTED) {
+          return marineZoneUnsupported({ kind: 'offshore', zoneId });
+        }
         notFoundIsAmbiguous = problemType === 'NotFound';
         return zoneNotFound();
       },
@@ -1595,14 +1887,15 @@ export class NwsService {
 
       /**
        * A marine zone's interior point is in the water, where nws_get_forecast
-       * refuses too. Its NotFound 404 is the same "no text forecast" answer an
-       * offshore zone gives as MarineForecastNotSupported; a 500 says nothing about
-       * the product (most coastal zones serve one), so it keeps its own failure.
+       * refuses too. Its NotFound 404 is the same "no zone forecast" answer an
+       * offshore zone gives as MarineForecastNotSupported, and the record's
+       * gridIdentifier routes the hint; a 500 says nothing about the product (most
+       * coastal zones serve one), so it keeps its own failure.
        */
-      const zoneType = (record.properties as { type?: unknown } | undefined)?.type;
-      if (MARINE_ZONE_TYPES.has(zoneType)) {
+      const zoneRecord = readZoneRecordFields(record);
+      if (MARINE_ZONE_TYPES.has(zoneRecord.type)) {
         if (status === 500) throw error;
-        throw marineZoneUnsupported();
+        throw marineZoneUnsupported(probedMarineZone(zoneId, zoneRecord));
       }
 
       // The record's geometry yields a point for nws_get_forecast with no extra request;
@@ -1640,7 +1933,61 @@ export class NwsService {
       zoneId,
       updated: props.updated as string,
       periods,
+      sourceCheck: await this.checkZoneSource(zoneId, ctx),
     };
+  }
+
+  /**
+   * After a zone forecast read succeeds: the zone's record, then the newest product of
+   * its source type (ZFP for a public zone, CWF for a coastal one) filed under its
+   * `gridIdentifier`, both under one deadline; the product's segments covering the
+   * zone give the expiry. Unavailability degrades to a status the tool discloses; the
+   * caller's cancellation propagates.
+   */
+  private async checkZoneSource(zoneId: string, ctx: Context): Promise<ZoneSourceCheck> {
+    let located: { location: string; productType: ZoneSourceProductType } | undefined;
+    const read = await readBestEffort(
+      ctx,
+      ctx.signal,
+      async (readCtx): Promise<ZoneSourceCheck> => {
+        const recordUrl = `${BASE_URL}/zones/forecast?id=${zoneId}&include_geometry=false`;
+        const records = zoneRecordListSchema.safeParse(
+          await nwsFetch<unknown>(recordUrl, readCtx, SOURCE_CHECK_RETRIES),
+        );
+        if (!records.success) {
+          throw serializationError('NWS zone record response is unusable.', { url: recordUrl });
+        }
+        const { type, gridIdentifier } = readZoneRecordFields(records.data.features[0]);
+        const productType = ZONE_SOURCE_PRODUCT_TYPES.get(type);
+        // An upstream value bound for a URL path is held to the same token shape as a caller ID.
+        if (!productType || !gridIdentifier || !PATH_ID_PATTERN.test(gridIdentifier)) {
+          return { status: 'unlocated' };
+        }
+        located = { location: gridIdentifier, productType };
+        const productUrl = `${BASE_URL}/products/types/${productType}/locations/${gridIdentifier}/latest`;
+        const product = readTextProduct(
+          await nwsFetch<unknown>(productUrl, readCtx, SOURCE_CHECK_RETRIES),
+          productUrl,
+        );
+        if (Number.isNaN(Date.parse(product.issuanceTime))) {
+          throw serializationError('NWS text product has no readable issuance time.', {
+            url: productUrl,
+          });
+        }
+        const segments = partitionProduct(product.productText, productType).parts.filter((part) =>
+          partMatches(part, zoneId),
+        );
+        return {
+          status: 'read',
+          ...located,
+          issuanceTime: product.issuanceTime,
+          expiresAt: latestUgcExpiry(segments, product.issuanceTime),
+        };
+      },
+    );
+    if (read.ok) return read.value;
+    ctx.log.info('Zone forecast source check unavailable', { zoneId, code: read.error.code });
+    return located ? { status: 'product_unread', ...located } : { status: 'record_unread' };
   }
 }
 

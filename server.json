@@ -29,6 +29,13 @@
           "default": "(nws-weather-mcp-server, github.com/cyanheads/nws-weather-mcp-server)"
         },
         {
+          "name": "NWS_CLAMP_LIMITS",
+          "description": "Serve a limit past a tool's page cap as the cap and disclose it (default). Set false to advertise each cap as the schema maximum and reject a larger limit.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -59,6 +66,13 @@
           "format": "string",
           "isRequired": false,
           "default": "(nws-weather-mcp-server, github.com/cyanheads/nws-weather-mcp-server)"
+        },
+        {
+          "name": "NWS_CLAMP_LIMITS",
+          "description": "Serve a limit past a tool's page cap as the cap and disclose it (default). Set false to advertise each cap as the schema maximum and reject a larger limit.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         },
         {
           "name": "MCP_HTTP_HOST",

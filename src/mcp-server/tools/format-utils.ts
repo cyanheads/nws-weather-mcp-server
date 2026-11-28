@@ -3,6 +3,8 @@
  * @module mcp-server/tools/format-utils
  */
 
+import { markdown } from '@cyanheads/mcp-ts-core/utils';
+
 const ISO_WITH_OFFSET_RE =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -170,6 +172,11 @@ export function formatTemp(value: number | null): string | null {
   return `${cToF(c)}°F (${c}°C)`;
 }
 
+/** Format a gust given in km/h as mph and whole km/h: `gusts 25 mph (41 km/h)`. */
+export function formatGust(kmh: number): string {
+  return `gusts ${kmhToMph(kmh)} mph (${Math.round(kmh)} km/h)`;
+}
+
 /**
  * Format wind speed with both mph and km/h, plus direction and gusts when reported.
  * A gust or direction renders even when the sustained speed is null (NWS sends that
@@ -181,7 +188,7 @@ export function formatWind(
   gust: number | null,
 ): string | null {
   const dir = direction != null ? `${Math.round(direction)}°` : '';
-  const gusts = gust != null ? `gusts ${kmhToMph(gust)} mph (${Math.round(gust)} km/h)` : '';
+  const gusts = gust != null ? formatGust(gust) : '';
   if (speed == null) {
     if (!dir && !gusts) return null;
     return [dir, 'sustained not reported', gusts].filter(Boolean).join(', ');
@@ -235,6 +242,23 @@ export function formatVisibility(m: number): string {
   return `${mToMi(m)} mi (${mToKm(m)} km, ${Math.round(m)} m)`;
 }
 
+/**
+ * Format an elevation in whole meters with the feet of that shown value:
+ * `3890 m (12762 ft)`.
+ */
+export function formatElevation(m: number): string {
+  const meters = Math.round(m);
+  return `${meters} m (${mToFt(meters)} ft)`;
+}
+
+/**
+ * Format a distance already rounded to the tenth of a kilometer the tools return, with
+ * its miles at the same precision: `19.9 km (12.4 mi)`.
+ */
+export function formatDistanceKm(km: number): string {
+  return `${km} km (${Math.round(km * 0.621371 * 10) / 10} mi)`;
+}
+
 /** Format cloud layers as `AMOUNT at <m>m (<ft> ft)`, omitting a base that was not reported. */
 export function formatCloudLayers(
   layers: readonly { amount: string; baseM: number | null }[],
@@ -277,4 +301,17 @@ export function formatTimestamp(iso: string, timeZone?: string | null): string {
     timeZone,
     timeZoneName: 'short',
   });
+}
+
+/**
+ * Render a station's raw report (`rawMessage`) as one inline code span, so it reads
+ * back byte-identical and opens no markdown of its own: `` `PHNL 111153Z 06013G24KT …` ``.
+ * Each line break becomes a space first, which keeps the span on one line (a heading
+ * or list on the next line would cut it) and is how a code span reads a line ending
+ * anyway. `''` for an empty report. A GFM table cell also needs each `|` as `\|`.
+ */
+export function formatRawReport(rawMessage: string): string {
+  return markdown()
+    .inlineCode(rawMessage.replace(/\r\n|[\r\n]/g, ' '))
+    .build();
 }

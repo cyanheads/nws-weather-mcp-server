@@ -4,11 +4,17 @@
  */
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import {
+  createFetchMock,
+  createMockContext,
+  getEnrichment,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ObservationResult } from '@/services/nws/nws-service.js';
+import type { NwsService, ObservationResult } from '@/services/nws/nws-service.js';
+import { observationResponse, stationInfoResponse } from '../fixtures/nws-responses.js';
 
-const mockGetObservation = vi.fn<() => Promise<ObservationResult>>();
+const mockGetObservation = vi.fn<NwsService['getObservation']>();
 
 vi.mock('@/services/nws/nws-service.js', () => ({
   getNwsService: () => ({ getObservation: mockGetObservation }),
@@ -43,6 +49,10 @@ const observationResult: ObservationResult = {
     precipitationLast3Hours: { value: null, unitCode: 'wmoUnit:mm' },
     precipitationLast6Hours: { value: null, unitCode: 'wmoUnit:mm' },
     cloudLayers: [{ base: { value: 1524.123, unitCode: 'wmoUnit:m' }, amount: 'BKN' }],
+    elevation: { value: 131, unitCode: 'wmoUnit:m' },
+    // Empty, as from a station that files no raw report, so the limited-data pins
+    // below read the notice that names no report.
+    rawMessage: '',
   },
 };
 
@@ -509,6 +519,228 @@ describe('nws_get_observations', () => {
     });
   });
 
+  /** Every line of a result's content[], each whole. */
+  const linesOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content
+      .map((block) => ('text' in block ? block.text : ''))
+      .join('\n')
+      .split('\n');
+
+  describe('raw report (issue #83)', () => {
+    // PHNL 2026-11-28T00:53Z: NWS decoded the visibility and clouds and left the
+    // temperature, dewpoint, wind, altimeter, sea-level pressure, and humidity null.
+    const PHNL_RAW =
+      'PHNL 280053Z 03011G20KT 10SM FEW025 SCT045 BKN060 24/13 A3003 RMK AO2 SLP169 T02440128';
+    const LIMITED =
+      'Limited data — most measurements unavailable from this station. Try a different station using nws_find_stations.';
+    const LIMITED_WITH_RAW =
+      'Limited data — most measurements unavailable from this station. Its raw report (rawMessage) is included and may carry values NWS did not decode; otherwise try a different station using nws_find_stations.';
+
+    /** The base observation with `missing` of the six notice slots null. */
+    function sparse(missing: number, rawMessage: string, timestamp = '2026-04-03T11:53:00+00:00') {
+      const observation = { ...observationResult.observation, rawMessage, timestamp };
+      const slots = [
+        ['temperature'],
+        ['dewpoint'],
+        ['windSpeed'],
+        ['barometricPressure', 'seaLevelPressure'],
+        ['relativeHumidity'],
+        ['visibility'],
+      ] as const;
+      slots.slice(0, missing).forEach((slot) => {
+        for (const key of slot) observation[key] = { ...observation[key], value: null };
+      });
+      return { observation };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-04-03T12:00:00Z'));
+      return () => vi.useRealTimers();
+    });
+
+    it('returns the report verbatim on structuredContent and as a code span in content[]', async () => {
+      mockGetObservation.mockResolvedValueOnce(sparse(5, PHNL_RAW));
+
+      const result = await runToolContract(getObservationsTool, { station_id: 'PHNL' });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ rawMessage: PHNL_RAW, temperatureC: null });
+      expect(linesOf(result)).toContain(`**Raw report:** \`${PHNL_RAW}\``);
+    });
+
+    it('returns an empty report as "" and renders no Raw report line', async () => {
+      mockGetObservation.mockResolvedValueOnce(observationResult);
+
+      const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
+
+      expect(result.structuredContent).toMatchObject({ rawMessage: '' });
+      expect(linesOf(result).some((line) => line.includes('Raw report'))).toBe(false);
+    });
+
+    it.each([
+      ['fires with a report', 4, PHNL_RAW, LIMITED_WITH_RAW],
+      ['fires without a report', 4, '', LIMITED],
+      ['fires at six missing with a report', 6, PHNL_RAW, LIMITED_WITH_RAW],
+      ['stays silent at three missing with a report', 3, PHNL_RAW, undefined],
+    ] as const)(
+      'names the report in the limited-data notice only when it %s',
+      async (_label, missing, raw, notice) => {
+        mockGetObservation.mockResolvedValueOnce(sparse(missing, raw));
+
+        const result = await runToolContract(getObservationsTool, { station_id: 'PHNL' });
+
+        expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+        const text = linesOf(result).join('\n');
+        expect(text.match(/Limited data/g)?.length ?? 0).toBe(notice ? 1 : 0);
+        expect(text.includes('Its raw report (rawMessage)')).toBe(notice === LIMITED_WITH_RAW);
+      },
+    );
+
+    it.each([
+      ['the raw-report notice', PHNL_RAW, LIMITED_WITH_RAW],
+      ['the limited-data notice', '', LIMITED],
+    ] as const)(
+      'joins a staleness notice and %s into one, naming nws_find_stations once',
+      async (_label, raw, limited) => {
+        mockGetObservation.mockResolvedValueOnce(sparse(5, raw, '2026-04-03T09:00:00Z'));
+
+        const result = await runToolContract(getObservationsTool, { station_id: 'PHNL' });
+
+        const notice = (result.structuredContent as { notice?: string }).notice;
+        expect(notice).toBe(
+          `Observation is 3h old — data may not reflect current conditions. ${limited}`,
+        );
+        expect(notice?.match(/nws_find_stations/g)).toHaveLength(1);
+      },
+    );
+
+    it('answers a rawMessage NWS sends as a number with "" and no Raw report line, through the real service', async () => {
+      const real = await vi.importActual<typeof import('@/services/nws/nws-service.js')>(
+        '@/services/nws/nws-service.js',
+      );
+      real.initNwsService();
+      mockGetObservation.mockImplementationOnce((params, ctx) =>
+        real.getNwsService().getObservation(params, ctx),
+      );
+      const api = 'https://api.weather.gov/stations/KSEA';
+      const http = createFetchMock([
+        { match: api, respond: () => Response.json(stationInfoResponse) },
+        {
+          match: `${api}/observations/latest`,
+          respond: () =>
+            Response.json({ properties: { ...observationResponse.properties, rawMessage: 42 } }),
+        },
+      ]);
+      http.install();
+
+      try {
+        const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
+
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({ stationId: 'KSEA', rawMessage: '' });
+        expect(linesOf(result).some((line) => line.includes('Raw report'))).toBe(false);
+      } finally {
+        http.restore();
+      }
+    });
+  });
+
+  describe('station elevation and distance (issue #87)', () => {
+    it('returns both when the station was resolved from coordinates', async () => {
+      // BUSW1 Burnt Mountain, nearest to the Mount Rainier summit (46.8529, -121.7604).
+      mockGetObservation.mockResolvedValueOnce({
+        observation: {
+          ...observationResult.observation,
+          stationId: 'BUSW1',
+          elevation: { value: 1270.6, unitCode: 'wmoUnit:m' },
+        },
+        stationDistanceKm: 25.3,
+      });
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 46.8529,
+        longitude: -121.7604,
+      });
+
+      expect(result.structuredContent).toMatchObject({
+        stationId: 'BUSW1',
+        stationElevationM: 1271,
+        stationDistanceKm: 25.3,
+      });
+      expect(linesOf(result)).toEqual(
+        expect.arrayContaining([
+          '**Station Elevation:** 1271 m (4170 ft)',
+          '**Station Distance:** 25.3 km (15.7 mi) from the requested point',
+        ]),
+      );
+    });
+
+    it('renders a distance of 0 rather than dropping it', async () => {
+      mockGetObservation.mockResolvedValueOnce({
+        observation: observationResult.observation,
+        stationDistanceKm: 0,
+      });
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 47.4444,
+        longitude: -122.3088,
+      });
+
+      expect(result.structuredContent).toMatchObject({ stationDistanceKm: 0 });
+      expect(linesOf(result)).toContain(
+        '**Station Distance:** 0 km (0 mi) from the requested point',
+      );
+    });
+
+    it('returns the elevation and no distance key for a station_id', async () => {
+      // PHNL's observation record states 5 m.
+      mockGetObservation.mockResolvedValueOnce({
+        observation: {
+          ...observationResult.observation,
+          stationId: 'PHNL',
+          elevation: { value: 5, unitCode: 'wmoUnit:m' },
+        },
+      });
+
+      const result = await runToolContract(getObservationsTool, { station_id: 'PHNL' });
+
+      expect(result.structuredContent).toMatchObject({ stationElevationM: 5 });
+      expect(result.structuredContent).not.toHaveProperty('stationDistanceKm');
+      const lines = linesOf(result);
+      expect(lines).toContain('**Station Elevation:** 5 m (16 ft)');
+      expect(lines.some((line) => line.includes('Station Distance'))).toBe(false);
+    });
+
+    it('renders a station elevation that rounds to 0 m on both surfaces', async () => {
+      mockGetObservation.mockResolvedValueOnce({
+        observation: {
+          ...observationResult.observation,
+          elevation: { value: 0.3, unitCode: 'wmoUnit:m' },
+        },
+      });
+
+      const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
+
+      expect(result.structuredContent).toMatchObject({ stationElevationM: 0 });
+      expect(linesOf(result)).toContain('**Station Elevation:** 0 m (0 ft)');
+    });
+
+    it('returns a null elevation and no Station Elevation line when NWS sends none', async () => {
+      mockGetObservation.mockResolvedValueOnce({
+        observation: {
+          ...observationResult.observation,
+          elevation: { value: null, unitCode: '' },
+        },
+      });
+
+      const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
+
+      expect(result.structuredContent).toMatchObject({ stationElevationM: null });
+      expect(linesOf(result).some((line) => line.includes('Station Elevation'))).toBe(false);
+    });
+  });
+
   describe('enrichment', () => {
     it('populates station and observedAt on success', async () => {
       mockGetObservation.mockResolvedValueOnce(observationResult);
@@ -591,6 +823,8 @@ describe('nws_get_observations', () => {
         precipitationLast3HoursMm: null,
         precipitationLast6HoursMm: null,
         cloudLayers: [{ amount: 'BKN', baseM: 1524 }],
+        stationElevationM: null,
+        rawMessage: '',
       };
 
       const blocks = getObservationsTool.format!(output);
@@ -632,6 +866,8 @@ describe('nws_get_observations', () => {
         precipitationLast3HoursMm: null,
         precipitationLast6HoursMm: null,
         cloudLayers: [],
+        stationElevationM: null,
+        rawMessage: '',
       };
 
       const blocks = getObservationsTool.format!(output);
@@ -665,6 +901,8 @@ describe('nws_get_observations', () => {
         precipitationLast3HoursMm: null,
         precipitationLast6HoursMm: null,
         cloudLayers: [],
+        stationElevationM: null,
+        rawMessage: '',
       };
 
       const blocks = getObservationsTool.format!(output);

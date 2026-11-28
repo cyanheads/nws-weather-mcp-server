@@ -33,6 +33,13 @@
       "description": "User-Agent header for NWS API requests. The API requires this header but a default is provided.",
       "required": false,
       "default": ""
+    },
+    "nws_clamp_limits": {
+      "type": "string",
+      "title": "NWS Clamp Limits",
+      "description": "Serve a limit past a tool's page cap as the cap and disclose it (default, or blank). Set false to advertise each cap as the schema maximum and reject a larger limit.",
+      "required": false,
+      "default": ""
     }
   },
   "mcpServers": {
@@ -41,7 +48,8 @@
       "args": ["-y", "@cyanheads/nws-weather-mcp-server"],
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
-        "NWS_USER_AGENT": "${user_config.nws_user_agent}"
+        "NWS_USER_AGENT": "${user_config.nws_user_agent}",
+        "NWS_CLAMP_LIMITS": "${user_config.nws_clamp_limits}"
       }
     }
   }

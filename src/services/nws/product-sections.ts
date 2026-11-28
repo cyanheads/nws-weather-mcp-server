@@ -1,8 +1,9 @@
 /**
  * @fileoverview Pure partition of an NWS narrative text product into addressable parts.
- * An AFD splits at its `.NAME...` section header lines; ZFP, HWO, SPS, and FWF split into
- * `$$`-terminated UGC segments keyed by every zone their UGC line covers, each carrying
- * the expiry token that ends its UGC line. Text before the first part is the header,
+ * An AFD splits at its `.NAME...` section header lines; ZFP, HWO, SPS, FWF, and the marine
+ * forecasts (CWF, NSH, GLF, OFF) split into `$$`-terminated UGC segments keyed by every
+ * zone their UGC line covers, each carrying the expiry token that ends its UGC line and
+ * the area-name line after it. Text before the first part is the header,
  * text after the last is the trailer. Every scan is a single pass over the product's
  * lines with no backtracking regex, so cost stays linear in the product size.
  * @module services/nws/product-sections
@@ -22,7 +23,11 @@ export interface ProductPart {
    * `060000`), resolved to an instant by {@link ugcExpiryTime}; absent for AFD sections.
    */
   readonly expiry?: string;
-  /** A UGC segment's first area-name line (`City of Seattle`); absent for AFD sections. */
+  /**
+   * A UGC segment's first area-name line (`City of Seattle`); absent for AFD sections and
+   * for a segment with no area line, such as a marine synopsis (`PKZ199`), whose UGC line
+   * is followed by its issuance time.
+   */
   readonly label?: string;
   /**
    * AFD section name (`AVIATION`), or a UGC segment's zone codes as issued, ranges
@@ -49,6 +54,8 @@ const ZONE_TOKEN = /^([A-Z]{2}[CZ])?(\d{3})(?:>(\d{3}))?$/;
 const ZONE_CODE = /^([A-Z]{2}[CZ])(\d{3})$/;
 const EXPIRY = /^\d{6}$/;
 const ISSUED_QUALIFIER = /,\s*issued\b/i;
+/** A product's issuance-time line: `435 PM AKST Fri Nov 27 2026`, `408 AM ChST Sat Nov 28 2026`. */
+const ISSUANCE_TIME_LINE = /^\d{3,4} [AP]M [A-Z]{2,5} [A-Z]{3} [A-Z]{3} \d{1,2} \d{4}\b/i;
 
 /**
  * Splits a narrative product into its parts. `productCode` picks the scheme: `AFD`
@@ -91,6 +98,23 @@ export function ugcExpiryTime(token: string, issuanceTime: string): number | und
   const month = issued.getUTCMonth() + (day < issued.getUTCDate() ? 1 : 0);
   // Date.UTC carries month 12 into January of the next year.
   return Date.UTC(issued.getUTCFullYear(), month, day, hour, minute);
+}
+
+/**
+ * The latest UGC expiry instant (epoch ms) across `parts`, resolved against the
+ * product's issuance time. Undefined when no part carries a resolvable token (AFD
+ * sections, a product with no UGC line, or no parts at all).
+ */
+export function latestUgcExpiry(
+  parts: readonly ProductPart[],
+  issuanceTime: string,
+): number | undefined {
+  let latest: number | undefined;
+  for (const part of parts) {
+    const at = part.expiry === undefined ? undefined : ugcExpiryTime(part.expiry, issuanceTime);
+    if (at !== undefined && (latest === undefined || at > latest)) latest = at;
+  }
+  return latest;
 }
 
 function collapseSpaces(value: string): string {
@@ -185,7 +209,9 @@ function partitionUgc(lines: readonly string[]): ProductPartition {
     let end = j + 1;
     while (end < lines.length && !(lines[end] as string).startsWith('$$')) end++;
     const { name, zones } = parseUgc(ugcLines.join(''));
-    const label = lines[j + 1]?.trim().replace(/-$/, '');
+    // A synopsis segment has no area line: its UGC line is followed by its issuance time.
+    const next = lines[j + 1]?.trim().replace(/-$/, '');
+    const label = next && !ISSUANCE_TIME_LINE.test(next) ? next : undefined;
     // endsWithExpiry has just checked the token's place: the six digits before the final hyphen.
     const expiry = lastUgc.slice(-7, -1);
     blocks.push({ expiry, name, start: i, zones, ...(label ? { label } : {}) });

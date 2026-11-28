@@ -65,7 +65,7 @@ describe('nws_get_office_discussion extended', () => {
     });
 
     it('passes all valid product_type values to service', async () => {
-      for (const type of ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF'] as const) {
+      for (const type of ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF', 'CWF', 'NSH', 'GLF', 'OFF'] as const) {
         mockGetOfficeDiscussion.mockResolvedValueOnce({ ...baseResult, productCode: type });
 
         const ctx = createMockContext({ tenantId: 'test', errors: getOfficeDiscussionTool.errors });

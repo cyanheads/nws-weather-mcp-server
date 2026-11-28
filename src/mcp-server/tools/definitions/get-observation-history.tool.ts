@@ -12,6 +12,7 @@ import {
   formatAltimeter,
   formatCloudLayers,
   formatPrecipitation,
+  formatRawReport,
   formatSeaLevelPressure,
   formatTemp,
   formatTimestamp,
@@ -20,11 +21,20 @@ import {
   roundTenth,
   roundValue,
 } from '../format-utils.js';
-import { clampPageLimit, composeNotice, invalidCursor, type PageLimit } from '../page-limit.js';
+import {
+  clampPageLimit,
+  composeNotice,
+  invalidCursor,
+  type PageLimit,
+  pageLimitInput,
+} from '../page-limit.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
-/** Observations per page. A larger `limit` is served up to this cap rather than rejected. */
-const MAX_LIMIT = 100;
+/**
+ * Observations per page: one under the 500 NWS's observation list serves per
+ * request, since each request asks for one record past the page.
+ */
+const MAX_LIMIT = 499;
 
 /**
  * The station-ID shape advertised as a JSON Schema `pattern` (issue #54), applied
@@ -68,7 +78,6 @@ function readCursor(cursor: string, ctx: Context): HistoryWindow {
   const endTime = typeof end === 'string' ? parseDateTime(end) : undefined;
   const startTime = typeof start === 'string' ? parseDateTime(start) : undefined;
   if (
-    !Number.isInteger(limit) ||
     limit > MAX_LIMIT ||
     endTime === undefined ||
     (start !== undefined && (startTime === undefined || startTime.epochMs >= endTime.epochMs))
@@ -139,14 +148,13 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
       .describe(
         'Time to stop before (exclusive), in the same format as start. Omit to start from the most recent observation.',
       ),
-    limit: z
-      .number()
-      .int()
-      .min(1)
-      .default(24)
-      .describe(
-        `Observations per page, newest first. A page holds at most ${MAX_LIMIT}; a larger limit is served as ${MAX_LIMIT} and reported through requestedLimit and effectiveLimit. When older observations remain in the window, the response carries nextCursor; pass it back as cursor for them.`,
-      ),
+    limit: pageLimitInput({
+      cap: MAX_LIMIT,
+      defaultLimit: 24,
+      subject: 'Observations per page, newest first',
+      guidance:
+        'When older observations remain in the window, the response carries nextCursor; pass it back as cursor for them.',
+    }),
     cursor: z
       .string()
       .optional()
@@ -222,6 +230,11 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
                   .describe('Single cloud layer with cover amount and base height'),
               )
               .describe('Cloud layer information'),
+            rawMessage: z
+              .string()
+              .describe(
+                'Raw report exactly as NWS received it from the station, a METAR on airport stations; empty when NWS sends none. It can carry values NWS did not decode, which the fields above report as null.',
+              ),
           })
           .describe('One observation; a measurement the station did not report is null, never 0'),
       )
@@ -304,7 +317,7 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
           { start, end },
         );
       }
-      const pageLimit = clampPageLimit(input.limit, MAX_LIMIT);
+      const pageLimit = clampPageLimit(input.limit, MAX_LIMIT, 'nws_get_observation_history', ctx);
       clamp = pageLimit.clamp;
       window = { start: startTime?.text, end: endTime?.text, limit: pageLimit.effectiveLimit };
     }
@@ -339,6 +352,7 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
         amount: l.amount,
         baseM: roundValue(l.base.value),
       })),
+      rawMessage: obs.rawMessage,
     }));
 
     ctx.enrich({ shown: observations.length, ...clamp?.fields });
@@ -390,8 +404,8 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
     lines.push(
       `${result.observations.length} observation${result.observations.length === 1 ? '' : 's'}, newest first. ${MISSING} = not reported.`,
       '',
-      '| Time | Conditions | Temperature | Dewpoint | Humidity | Wind | Altimeter | Sea-Level Pressure | Visibility | Heat Index | Wind Chill | Precipitation | Clouds |',
-      '|:-----|:-----------|:------------|:---------|:---------|:-----|:----------|:-------------------|:-----------|:-----------|:-----------|:--------------|:-------|',
+      '| Time | Conditions | Temperature | Dewpoint | Humidity | Wind | Altimeter | Sea-Level Pressure | Visibility | Heat Index | Wind Chill | Precipitation | Clouds | Raw Report |',
+      '|:-----|:-----------|:------------|:---------|:---------|:-----|:----------|:-------------------|:-----------|:-----------|:-----------|:--------------|:-------|:-----------|',
     );
 
     for (const o of result.observations) {
@@ -414,7 +428,10 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
         ) ?? MISSING,
         o.cloudLayers.length > 0 ? formatCloudLayers(o.cloudLayers) : MISSING,
       ];
-      lines.push(`| ${cells.map(escapeMarkdownInline).join(' | ')} |`);
+      // A code span, not escaped text: escapeMarkdownInline would put backslashes inside
+      // it. A GFM row splits on `|` before inline parsing, so the span's pipes are escaped.
+      const rawReport = formatRawReport(o.rawMessage).replaceAll('|', '\\|') || MISSING;
+      lines.push(`| ${[...cells.map(escapeMarkdownInline), rawReport].join(' | ')} |`);
     }
 
     return [{ type: 'text', text: lines.join('\n') }];

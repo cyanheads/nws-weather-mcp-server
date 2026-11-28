@@ -335,8 +335,27 @@ describe('NwsService extended', () => {
   });
 
   describe('getZoneForecast', () => {
+    /** Queue the two source-check reads a served zone forecast makes after it (issue #84). */
+    const queueSourceCheck = () =>
+      mockFetch
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: [{ properties: { id: 'WAZ315', type: 'public', gridIdentifier: 'SEW' } }],
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse({ ...productDetailResponse, productCode: 'ZFP' }));
+
+    /** The three reads a served WAZ315 forecast makes, in order. */
+    const SERVED_ZONE_URLS = [
+      'https://api.weather.gov/zones/forecast/WAZ315/forecast',
+      'https://api.weather.gov/zones/forecast?id=WAZ315&include_geometry=false',
+      'https://api.weather.gov/products/types/ZFP/locations/SEW/latest',
+    ];
+    const fetchedUrls = () => mockFetch.mock.calls.map(([url]) => String(url));
+
     it('returns zone forecast with periods', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse(zoneForecastResponse));
+      queueSourceCheck();
 
       const ctx = createMockContext({ tenantId: 'test' });
       const result = await service.getNwsService().getZoneForecast('WAZ315', ctx);
@@ -347,6 +366,15 @@ describe('NwsService extended', () => {
       expect(result.periods[0]!.name).toBe('Today');
       expect(result.periods[0]!.number).toBe(1);
       expect(result.periods[1]!.name).toBe('Tonight');
+      // A product with no WAZ315 segment: read, with no expiry to judge.
+      expect(result.sourceCheck).toEqual({
+        status: 'read',
+        productType: 'ZFP',
+        location: 'SEW',
+        issuanceTime: '2026-05-30T10:33:00+00:00',
+        expiresAt: undefined,
+      });
+      expect(fetchedUrls()).toEqual(SERVED_ZONE_URLS);
     });
 
     it('returns empty periods when upstream provides none', async () => {
@@ -358,11 +386,14 @@ describe('NwsService extended', () => {
           },
         }),
       );
+      queueSourceCheck();
 
       const ctx = createMockContext({ tenantId: 'test' });
       const result = await service.getNwsService().getZoneForecast('WAZ315', ctx);
 
       expect(result.periods).toHaveLength(0);
+      expect(result.sourceCheck.status).toBe('read');
+      expect(fetchedUrls()).toEqual(SERVED_ZONE_URLS);
     });
 
     it('handles upstream response with missing periods key', async () => {
@@ -373,11 +404,14 @@ describe('NwsService extended', () => {
           },
         }),
       );
+      queueSourceCheck();
 
       const ctx = createMockContext({ tenantId: 'test' });
       const result = await service.getNwsService().getZoneForecast('WAZ315', ctx);
 
       expect(result.periods).toHaveLength(0);
+      expect(result.sourceCheck.status).toBe('read');
+      expect(fetchedUrls()).toEqual(SERVED_ZONE_URLS);
     });
 
     it('throws notFound for invalid zone code (404)', async () => {
@@ -448,12 +482,14 @@ describe('NwsService extended', () => {
       mockFetch
         .mockResolvedValueOnce(jsonResponse({}, 500))
         .mockResolvedValueOnce(jsonResponse(zoneForecastResponse));
+      queueSourceCheck();
 
       const ctx = createMockContext({ tenantId: 'test' });
       const result = await service.getNwsService().getZoneForecast('WAZ315', ctx);
 
       expect(result.periods).toHaveLength(2);
-      expect(mockFetch).toHaveBeenCalledTimes(2);
+      // Two forecast attempts, then the source check's two reads.
+      expect(mockFetch).toHaveBeenCalledTimes(4);
     });
 
     it('throws serviceUnavailable when HTML is returned', async () => {

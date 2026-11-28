@@ -11,6 +11,7 @@
  * @module tests/tools/upstream-availability-contract
  */
 
+import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import {
   createFetchMock,
@@ -19,6 +20,7 @@ import {
 } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  alaskaCoastalZoneRecordResponse,
   alertsResponse,
   coastalZoneForecastResponse,
   coastalZoneRecordResponse,
@@ -26,6 +28,7 @@ import {
   griddedMarinePointsResponse,
   gridlessLandPointsResponse,
   gridlessMarinePointsResponse,
+  gulfOffshoreZoneRecordResponse,
   invalidGridpointProblem,
   invalidPointProblem,
   invalidZoneProblem,
@@ -42,6 +45,7 @@ import {
   stationsResponse,
   unexpectedProblem,
   zoneForecastResponse,
+  zoneRecordList,
   zoneRecordResponse,
 } from '../fixtures/nws-responses.js';
 
@@ -58,6 +62,25 @@ function json(body: unknown, status = 200): Response {
 /** Every route answers each request with a fresh Response built from the body. */
 function route(match: string, body: unknown, status = 200) {
   return { match, respond: () => json(body, status) };
+}
+
+/**
+ * The two requests a served zone forecast adds (issue #84), routed: the zone's record
+ * list, then its newest ZFP (public) or CWF (coastal), which answers 404 here, so the
+ * forecast is served with a could-not-check notice. `urls` are in request order.
+ */
+function sourceCheck(zone: string, type: 'public' | 'coastal', location: string) {
+  const urls = [
+    `${API}/zones/forecast?id=${zone}&include_geometry=false`,
+    `${API}/products/types/${type === 'public' ? 'ZFP' : 'CWF'}/locations/${location}/latest`,
+  ] as const;
+  return {
+    urls,
+    routes: [
+      route(urls[0], zoneRecordList({ id: zone, type, gridIdentifier: location })),
+      route(urls[1], notFoundProblem, 404),
+    ],
+  };
 }
 
 type Tools = typeof import('@/mcp-server/tools/definitions/index.js');
@@ -228,17 +251,19 @@ describe('upstream availability contract', () => {
       expect(http.calls).toHaveLength(1);
     });
 
-    it('sends a coastal-family zone to nws_get_zone_forecast before land or alerts (issue #82)', () => {
+    it('sends any marine zone to nws_get_zone_forecast, whose error routes it on (issues #82, #86)', () => {
       expect(contractRecovery(tools.getForecastTool, 'marine_forecast_unsupported')).toBe(
-        'If the marine zone in the message is a coastal zone on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ), call nws_get_zone_forecast with it for its text forecast of wind and seas; Great Lakes, most Alaska, Guam, American Samoa, and offshore zones have none. Otherwise retry nws_get_forecast with coordinates on nearby land, or use nws_search_alerts (by point, or by the marine zone code in the message) for marine hazards.',
+        'Call nws_get_zone_forecast with the marine zone in the message for its text forecast of wind and seas; for a zone it serves no zone forecast for, its error names the nws_get_office_discussion call that usually returns one. For a land forecast, retry nws_get_forecast with coordinates on nearby land; for marine hazards, use nws_search_alerts (by point, or by the marine zone code in the message).',
       );
     });
 
     it('reaches the coastal zone’s text forecast in one hop from the forecastZone in data (issue #82)', async () => {
+      const check = sourceCheck('PZZ251', 'coastal', 'PQR');
       http.route(
         route(`${API}/points/46.2,-124.1`, griddedMarinePointsResponse),
         route(`${MARINE_GRID}/forecast`, marineForecastNotSupportedProblem, 404),
         route(`${API}/zones/forecast/PZZ251/forecast`, coastalZoneForecastResponse),
+        ...check.routes,
       );
 
       const { error } = errorOf(
@@ -255,7 +280,12 @@ describe('upstream availability contract', () => {
         periods: [{ name: 'Today' }, { name: 'Tonight' }],
       });
       expect(textOf(zone)).toContain('Seas 3 to 5 ft');
-      expect(http.calls).toHaveLength(3);
+      expect(http.calls.map((c) => c.request.url)).toEqual([
+        `${API}/points/46.2,-124.1`,
+        `${MARINE_GRID}/forecast`,
+        `${API}/zones/forecast/PZZ251/forecast`,
+        ...check.urls,
+      ]);
     });
 
     it('still raises ServiceUnavailable for a land /points missing its grid URLs', async () => {
@@ -529,7 +559,7 @@ describe('upstream availability contract', () => {
     const forecastUrl = (zone: string) => `${API}/zones/forecast/${zone}/forecast`;
     const recordUrl = (zone: string) => `${API}/zones/forecast/${zone}`;
 
-    it('turns an offshore zone MarineForecastNotSupported into marine_forecast_unsupported, no probe', async () => {
+    it('turns an offshore zone MarineForecastNotSupported into marine_forecast_unsupported naming its OFF by prefix, no probe (issue #86)', async () => {
       // The zone record is routed so a probe would be recorded: `http.calls` omits
       // requests the strict fake rejects as unhandled.
       http.route(
@@ -540,14 +570,20 @@ describe('upstream availability contract', () => {
       const { error, text } = errorOf(
         await runToolContract(tools.getZoneForecastTool, { zone_id: 'gmz056' }),
       );
-      const hint = contractRecovery(tools.getZoneForecastTool, 'marine_forecast_unsupported');
+      const hint =
+        'Call nws_get_office_discussion with sections ["GMZ056"] and office "NT4" with product_type "OFF". For marine hazards, use nws_search_alerts with this zone code.';
 
       expect(error.code).toBe(JsonRpcErrorCode.NotFound);
       expect(error.data?.reason).toBe('marine_forecast_unsupported');
-      expect(hint).toBeDefined();
+      expect(error.message).toBe(
+        'Zone "GMZ056" is a marine zone NWS serves no zone forecast for; its text forecast is usually a segment of a marine product.',
+      );
       expect(error.data?.recovery?.hint).toBe(hint);
-      expect(text).toContain(`Recovery: ${hint}`);
-      expect(http.calls).toHaveLength(1);
+      // The sections argument is a literal: content[] renders it as code, not \[escaped\].
+      expect(text).toContain(
+        'Recovery: Call nws_get_office_discussion with sections `["GMZ056"]` and office "NT4" with product_type "OFF".',
+      );
+      expect(http.calls.map((c) => c.request.url)).toEqual([forecastUrl('GMZ056')]);
     });
 
     it.each([
@@ -570,8 +606,9 @@ describe('upstream availability contract', () => {
         expect(error.data).not.toHaveProperty('latitude');
         expect(error.data).not.toHaveProperty('longitude');
         expect(error.message).toBe(
-          `Zone "${zone}" is a marine zone with no text forecast from NWS; text forecast availability varies across marine zones.`,
+          `Zone "${zone}" is a marine zone NWS serves no zone forecast for; its text forecast is usually a segment of a marine product.`,
         );
+        // Neither record carries a gridIdentifier, so nothing routes it: the contract recovery stands.
         expect(hint).toBeDefined();
         expect(error.data?.recovery?.hint).toBe(hint);
         expect(text).toContain(`Recovery: ${hint}`);
@@ -581,6 +618,141 @@ describe('upstream availability contract', () => {
         expect(backoffDelays).toEqual([]);
       },
     );
+
+    it.each([
+      { label: 'an empty string', gridIdentifier: '' },
+      { label: 'a number', gridIdentifier: 7 },
+    ])(
+      'keeps a coastal record whose gridIdentifier is $label marine, with the contract recovery',
+      async ({ gridIdentifier }) => {
+        // Only gridIdentifier is unreadable; the record's coastal type still marks it marine.
+        const record = {
+          ...coastalZoneRecordResponse,
+          properties: { ...coastalZoneRecordResponse.properties, gridIdentifier },
+        };
+        http.route(
+          route(forecastUrl('LMZ645'), notFoundProblem, 404),
+          route(recordUrl('LMZ645'), record),
+        );
+
+        const { error, text } = errorOf(
+          await runToolContract(tools.getZoneForecastTool, { zone_id: 'LMZ645' }),
+        );
+        const hint = contractRecovery(tools.getZoneForecastTool, 'marine_forecast_unsupported');
+
+        expect(error.data?.reason).toBe('marine_forecast_unsupported');
+        expect(hint).toBeDefined();
+        expect(error.data?.recovery?.hint).toBe(hint);
+        expect(text).toContain(`Recovery: ${hint}`);
+        // The record carries geometry, so a land reading would have offered its point.
+        expect(error.data).not.toHaveProperty('latitude');
+        expect(http.calls.map((c) => c.request.url)).toEqual([
+          forecastUrl('LMZ645'),
+          recordUrl('LMZ645'),
+        ]);
+      },
+    );
+
+    it('keeps a coastal gridIdentifier that is not a location token out of the recovery', async () => {
+      const record = {
+        properties: { ...alaskaCoastalZoneRecordResponse.properties, gridIdentifier: 'ST/O' },
+      };
+      http.route(
+        route(forecastUrl('PKZ750'), notFoundProblem, 404),
+        route(recordUrl('PKZ750'), record),
+      );
+
+      const { error, text } = errorOf(
+        await runToolContract(tools.getZoneForecastTool, { zone_id: 'PKZ750' }),
+      );
+
+      expect(error.data?.reason).toBe('marine_forecast_unsupported');
+      expect(error.data?.recovery?.hint).toBe(
+        contractRecovery(tools.getZoneForecastTool, 'marine_forecast_unsupported'),
+      );
+      expect(text).not.toContain('ST/O');
+      expect(JSON.stringify(error)).not.toContain('ST/O');
+      expect(http.calls.map((c) => c.request.url)).toEqual([
+        forecastUrl('PKZ750'),
+        recordUrl('PKZ750'),
+      ]);
+    });
+
+    it.each([
+      {
+        label: "a coastal record's gridIdentifier, not its cwa",
+        zone: 'PKZ750',
+        record: alaskaCoastalZoneRecordResponse,
+        hint: 'Call nws_get_office_discussion with sections ["PKZ750"] and office "ALU" with product_type "CWF". For marine hazards, use nws_search_alerts with this zone code.',
+        absent: '"AFC"',
+      },
+      {
+        label: "an offshore record's prefix, not its gridIdentifier",
+        zone: 'GMZ040',
+        record: gulfOffshoreZoneRecordResponse,
+        hint: 'Call nws_get_office_discussion with sections ["GMZ040"] and office "NT4" with product_type "OFF". For marine hazards, use nws_search_alerts with this zone code.',
+        absent: '"NH2"',
+      },
+    ])(
+      'names the marine product $label routes to, with no extra request (issue #86)',
+      async ({ zone, record, hint, absent }) => {
+        http.route(route(forecastUrl(zone), notFoundProblem, 404), route(recordUrl(zone), record));
+
+        const { error, text } = errorOf(
+          await runToolContract(tools.getZoneForecastTool, { zone_id: zone }),
+        );
+
+        expect(error.data?.reason).toBe('marine_forecast_unsupported');
+        expect(error.data?.recovery?.hint).toBe(hint);
+        expect(text).toContain(`sections \`["${zone}"]\``);
+        expect(text).not.toContain(absent);
+        expect(http.calls.map((c) => c.request.url)).toEqual([forecastUrl(zone), recordUrl(zone)]);
+        expect(backoffDelays).toEqual([]);
+      },
+    );
+
+    it('reaches the marine zone’s text forecast with the call its hint names (issue #86)', async () => {
+      const product = JSON.parse(
+        readFileSync(new URL('../fixtures/products/alu-cwf.json', import.meta.url), 'utf8'),
+      ) as { issuanceTime: string; productText: string };
+      const listUrl = `${API}/products/types/CWF/locations/ALU`;
+      http.route(
+        route(forecastUrl('PKZ750'), notFoundProblem, 404),
+        route(recordUrl('PKZ750'), alaskaCoastalZoneRecordResponse),
+        route(listUrl, { '@graph': [{ id: 'cwf-alu-1' }] }),
+        route(`${API}/products/cwf-alu-1`, product),
+      );
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(product.issuanceTime));
+
+      try {
+        const { error } = errorOf(
+          await runToolContract(tools.getZoneForecastTool, { zone_id: 'PKZ750' }),
+        );
+        const [, sections, office, productType] =
+          /sections (\[[^\]]+\]) and office "(\w+)" with product_type "(\w+)"/.exec(
+            String(error.data?.recovery?.hint),
+          ) ?? [];
+        expect([office, productType]).toEqual(['ALU', 'CWF']);
+        const discussion = await runToolContract(tools.getOfficeDiscussionTool, {
+          office: String(office),
+          product_type: productType,
+          sections: JSON.parse(String(sections)) as string[],
+        });
+
+        const productText = (discussion.structuredContent as { productText: string }).productText;
+        expect(productText).toContain('PKZ750-281445-\nSitkinak to Castle Cape out to 15 NM-');
+        expect(productText).not.toContain('PKZ751-');
+        expect(http.calls.map((c) => c.request.url)).toEqual([
+          forecastUrl('PKZ750'),
+          recordUrl('PKZ750'),
+          listUrl,
+          `${API}/products/cwf-alu-1`,
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
 
     it.each([
       { label: 'coastal', zone: 'LMZ645', record: coastalZoneRecordResponse },
@@ -614,11 +786,13 @@ describe('upstream availability contract', () => {
       },
     );
 
-    it('returns the periods of a coastal zone that serves a text forecast, with one request', async () => {
+    it('returns the periods of a coastal zone that serves a text forecast, with no probe and its CWF read (issue #84)', async () => {
+      const check = sourceCheck('PZZ251', 'coastal', 'PQR');
       // Record routed so a probe would be recorded.
       http.route(
         route(forecastUrl('PZZ251'), coastalZoneForecastResponse),
         route(recordUrl('PZZ251'), coastalZoneRecordResponse),
+        ...check.routes,
       );
 
       const result = await runToolContract(tools.getZoneForecastTool, { zone_id: 'PZZ251' });
@@ -629,7 +803,66 @@ describe('upstream availability contract', () => {
         periodCount: 2,
       });
       expect(textOf(result)).toContain('Seas 3 to 5 ft');
-      expect(http.calls).toHaveLength(1);
+      expect(http.calls.map((c) => c.request.url)).toEqual([forecastUrl('PZZ251'), ...check.urls]);
+    });
+  });
+
+  describe('nws_get_office_discussion on a marine product type (issue #86)', () => {
+    const GLF_FILING =
+      'Great Lakes Open Lakes Forecasts are filed under lake codes, not office codes: "LS" (Lake Superior), "LM" (Lake Michigan), "LH" (Lake Huron), "LE" (Lake Erie), "LO" (Lake Ontario), "SC" (Lake St. Clair), and "SL" (St. Lawrence River).';
+    const HINT =
+      'Retry with one of the location codes this error names, or call nws_get_zone_forecast with the marine zone code: when NWS serves no zone forecast for the zone, its error names the product and location that carry it.';
+
+    it('names the lake codes for an empty GLF list, with no /offices probe', async () => {
+      const listUrl = `${API}/products/types/GLF/locations/MKX`;
+      // The office record is routed so a probe would be recorded.
+      http.route(route(listUrl, { '@graph': [] }), route(`${API}/offices/MKX`, { id: 'MKX' }));
+
+      const { error, text } = errorOf(
+        await runToolContract(tools.getOfficeDiscussionTool, {
+          office: 'MKX',
+          product_type: 'GLF',
+        }),
+      );
+
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.message).toBe(`No GLF is on file under location code "MKX". ${GLF_FILING}`);
+      expect(error.data).toMatchObject({
+        reason: 'no_products',
+        office: 'MKX',
+        productType: 'GLF',
+        recovery: { hint: HINT },
+      });
+      expect(text).toContain(`Recovery: ${HINT}`);
+      expect(http.calls.map((c) => c.request.url)).toEqual([listUrl]);
+    });
+
+    it('names where the type is filed for a malformed code, with no request', async () => {
+      const { error } = errorOf(
+        await runToolContract(tools.getOfficeDiscussionTool, {
+          office: 'L/S',
+          product_type: 'GLF',
+        }),
+      );
+
+      expect(error.message).toBe(`No GLF is on file under location code "L/S". ${GLF_FILING}`);
+      expect(error.data?.reason).toBe('no_products');
+      expect(http.calls).toEqual([]);
+    });
+
+    it('still probes /offices for an empty list of a non-marine type', async () => {
+      const listUrl = `${API}/products/types/AFD/locations/LS`;
+      http.route(
+        route(listUrl, { '@graph': [] }),
+        route(`${API}/offices/LS`, notFoundProblem, 404),
+      );
+
+      const { error } = errorOf(
+        await runToolContract(tools.getOfficeDiscussionTool, { office: 'LS', product_type: 'AFD' }),
+      );
+
+      expect(error.message).toContain('Verify the 3-letter WFO code');
+      expect(http.calls.map((c) => c.request.url)).toEqual([listUrl, `${API}/offices/LS`]);
     });
   });
 
@@ -641,8 +874,14 @@ describe('upstream availability contract', () => {
     const forecastUrl = (zone: string) => `${API}/zones/forecast/${zone}/forecast`;
     const recordUrl = (zone: string) => `${API}/zones/forecast/${zone}`;
 
-    it('returns the forecast with exactly one request when the zone answers 200', async () => {
-      http.route(route(forecastUrl('WAZ315'), zoneForecastResponse));
+    it('returns the forecast with exactly the two source-check requests added when the zone answers 200 (issue #84)', async () => {
+      const check = sourceCheck('WAZ315', 'public', 'SEW');
+      // Record routed so a probe would be recorded.
+      http.route(
+        route(forecastUrl('WAZ315'), zoneForecastResponse),
+        route(recordUrl('WAZ315'), zoneRecordResponse),
+        ...check.routes,
+      );
 
       const result = await runToolContract(tools.getZoneForecastTool, { zone_id: 'WAZ315' });
 
@@ -652,7 +891,8 @@ describe('upstream availability contract', () => {
         periodCount: 2,
       });
       expect(textOf(result)).toContain('Zone Forecast: WAZ315');
-      expect(http.calls).toHaveLength(1);
+      expect(http.calls.map((c) => c.request.url)).toEqual([forecastUrl('WAZ315'), ...check.urls]);
+      expect(backoffDelays).toEqual([]);
     });
 
     it('maps an exhausted 5xx on a zone whose record exists to zone_forecast_unavailable', async () => {
@@ -857,9 +1097,11 @@ describe('upstream availability contract', () => {
     );
 
     it('returns the forecast after a transient 5xx, with no probe', async () => {
+      const check = sourceCheck('AKZ829', 'public', 'AFG');
       http.route(
         { match: forecastUrl('AKZ829'), once: true, respond: () => json(unexpectedProblem, 500) },
         route(forecastUrl('AKZ829'), zoneForecastResponse),
+        ...check.routes,
       );
 
       const result = await runToolContract(tools.getZoneForecastTool, { zone_id: 'AKZ829' });
@@ -869,7 +1111,9 @@ describe('upstream availability contract', () => {
       expect(http.calls.map((c) => c.request.url)).toEqual([
         forecastUrl('AKZ829'),
         forecastUrl('AKZ829'),
+        ...check.urls,
       ]);
+      // The source check's 404 is final: no backoff of its own.
       expect(backoffDelays).toEqual([2000]);
     });
 

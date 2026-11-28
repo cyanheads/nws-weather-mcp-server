@@ -7,6 +7,7 @@ import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testi
 import { encodeCursor } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { forecastResponse, pointsResponse } from '../../fixtures/nws-responses.js';
+import { fakeTimeoutSignals } from '../../helpers/fake-timeout-signals.js';
 
 const gridUrl = 'https://api.weather.gov/gridpoints/SEW/125,68';
 const intervals = [
@@ -151,11 +152,7 @@ describe('forecast amounts through the real service and tool', () => {
 
   it('bounds a stalled grid body read with the same optional deadline', async () => {
     vi.useFakeTimers();
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-      const c = new AbortController();
-      setTimeout(() => c.abort(new DOMException('deadline', 'TimeoutError')), ms);
-      return c.signal;
-    });
+    fakeTimeoutSignals();
     gridFetch.mockImplementation(
       async (_url, init) =>
         new Response(
@@ -173,7 +170,7 @@ describe('forecast amounts through the real service and tool', () => {
     let settled = false;
     const pending = service
       .getNwsService()
-      .getForecast(47.6, -122.3, false, createMockContext(), true)
+      .getForecast(47.6, -122.3, false, createMockContext(), { amounts: true })
       .then((result) => {
         settled = true;
         return result;
@@ -280,8 +277,11 @@ describe('forecast amounts through the real service and tool', () => {
     expect(fetchFake).not.toHaveBeenCalled();
   });
 
-  it.each([404, 503, 'invalid-json', 'invalid-shape'] as const)(
-    'retains forecast for classified amount unavailability: %s',
+  // The grid URL comes from /points, never from caller input, so a refused read (400,
+  // 403, 422) is an upstream fault that degrades like an outage. A 504 arrives as a
+  // Timeout-coded error after its retries, not as the optional deadline's cancellation.
+  it.each([400, 403, 404, 422, 503, 504, 'invalid-json', 'invalid-shape'] as const)(
+    'retains forecast when the amount read fails: %s',
     async (failure) => {
       vi.useFakeTimers();
       gridFetch.mockImplementation(async () =>
@@ -305,7 +305,7 @@ describe('forecast amounts through the real service and tool', () => {
       });
       expect(result.structuredContent).not.toHaveProperty('precipitationAmounts');
       expect(result.structuredContent).not.toHaveProperty('amountsUpdateTime');
-      expect(gridFetch).toHaveBeenCalledTimes(failure === 503 ? 3 : 1);
+      expect(gridFetch).toHaveBeenCalledTimes(failure === 503 || failure === 504 ? 3 : 1);
     },
   );
 
@@ -324,7 +324,7 @@ describe('forecast amounts through the real service and tool', () => {
     expect(gridFetch).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['caller', 'programmer', 'input'])(
+  it.each(['caller', 'programmer'])(
     'propagates %s failures instead of degrading',
     async (failure) => {
       const controller = new AbortController();
@@ -333,31 +333,22 @@ describe('forecast amounts through the real service and tool', () => {
           controller.abort();
           throw controller.signal.reason;
         }
-        if (failure === 'input') return json({ detail: 'Invalid grid request' }, 400);
         throw new Error('programmer failure');
       });
       const pending = service
         .getNwsService()
-        .getForecast(47.6, -122.3, false, createMockContext({ signal: controller.signal }), true);
-      if (failure === 'programmer') await expect(pending).rejects.toThrow('programmer failure');
-      else
-        await expect(pending).rejects.toMatchObject({
-          code:
-            failure === 'caller'
-              ? JsonRpcErrorCode.RequestCancelled
-              : JsonRpcErrorCode.ValidationError,
+        .getForecast(47.6, -122.3, false, createMockContext({ signal: controller.signal }), {
+          amounts: true,
         });
+      if (failure === 'programmer') await expect(pending).rejects.toThrow('programmer failure');
+      else await expect(pending).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
       expect(gridFetch).toHaveBeenCalledTimes(1);
     },
   );
 
   it('bounds a hung optional feed including retry backoff to eight seconds', async () => {
     vi.useFakeTimers();
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-      const c = new AbortController();
-      setTimeout(() => c.abort(new DOMException('deadline', 'TimeoutError')), ms);
-      return c.signal;
-    });
+    fakeTimeoutSignals();
     gridFetch.mockResolvedValueOnce(json({}, 503)).mockImplementation(
       (_url: string, init?: RequestInit) =>
         new Promise((_resolve, reject) => {
@@ -369,7 +360,7 @@ describe('forecast amounts through the real service and tool', () => {
     let settled = false;
     const pending = service
       .getNwsService()
-      .getForecast(47.6, -122.3, false, createMockContext(), true)
+      .getForecast(47.6, -122.3, false, createMockContext(), { amounts: true })
       .then((result) => {
         settled = true;
         return result;
@@ -383,15 +374,15 @@ describe('forecast amounts through the real service and tool', () => {
     expect(gridFetch).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['optional', 'mandatory', 'caller'] as const)(
-    'bounds the complete opted-in operation and distinguishes %s termination',
-    async (termination) => {
+  it.each(
+    (['optional', 'mandatory', 'caller'] as const).flatMap((termination) =>
+      (['amounts', 'gusts'] as const).map((layer) => [termination, layer] as const),
+    ),
+  )(
+    'bounds the complete opted-in operation and distinguishes %s termination (%s)',
+    async (termination, layer) => {
       vi.useFakeTimers();
-      vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-        const c = new AbortController();
-        setTimeout(() => c.abort(new DOMException('deadline', 'TimeoutError')), ms);
-        return c.signal;
-      });
+      fakeTimeoutSignals();
       const caller = new AbortController();
       let pointAttempts = 0;
       let forecastAttempts = 0;
@@ -426,7 +417,9 @@ describe('forecast amounts through the real service and tool', () => {
       let settled = false;
       const pending = service
         .getNwsService()
-        .getForecast(47.6, -122.3, false, createMockContext({ signal: caller.signal }), true)
+        .getForecast(47.6, -122.3, false, createMockContext({ signal: caller.signal }), {
+          [layer]: true,
+        })
         .then(
           (value) => {
             settled = true;
@@ -447,7 +440,9 @@ describe('forecast amounts through the real service and tool', () => {
         expect(result).toMatchObject({
           value: {
             forecast: { periods: expect.any(Array) },
-            amountsNotice: expect.stringContaining('amounts unavailable'),
+            ...(layer === 'amounts'
+              ? { amountsNotice: expect.stringContaining('amounts unavailable') }
+              : { gustsNotice: expect.stringContaining('Wind gusts unavailable from NWS') }),
           },
         });
       } else
@@ -461,4 +456,252 @@ describe('forecast amounts through the real service and tool', () => {
         });
     },
   );
+});
+
+describe('forecast wind gusts through the real service and tool', () => {
+  let service: typeof import('@/services/nws/nws-service.js');
+  let tool: typeof import('@/mcp-server/tools/definitions/get-forecast.tool.js')['getForecastTool'];
+  let gridFetch: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+  let fetchFake: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+
+  /**
+   * Gusts over `forecastResponse`'s Today (13:00Z–01:00Z) and Tonight (01:00Z–13:00Z):
+   * 12:00Z/PT2H straddles Today's start, 00:00Z/PT6H straddles the shared boundary.
+   */
+  const windGust = {
+    uom: 'wmoUnit:km_h-1',
+    values: [
+      { validTime: '2026-04-03T12:00:00+00:00/PT2H', value: 30.1 },
+      { validTime: '2026-04-03T14:00:00+00:00/PT10H', value: 25 },
+      { validTime: '2026-04-04T00:00:00+00:00/PT6H', value: 18.5 },
+      { validTime: '2026-04-04T06:00:00+00:00/P1DT6H', value: null },
+    ],
+  };
+  const gustGrid = { properties: { ...grid.properties, windGust } };
+
+  /** Run the tool with both grid flags and return both surfaces. */
+  async function runBoth() {
+    const result = await runToolContract(tool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_amounts: true,
+      include_gusts: true,
+    });
+    expect(result.isError).toBeFalsy();
+    return {
+      data: result.structuredContent as {
+        notice?: string;
+        periods: Record<string, unknown>[];
+        precipitationAmounts?: unknown[];
+      },
+      text: result.content.map((b) => ('text' in b ? b.text : '')).join('\n'),
+    };
+  }
+
+  beforeEach(async () => {
+    vi.resetModules();
+    service = await import('@/services/nws/nws-service.js');
+    service.initNwsService();
+    tool = (await import('@/mcp-server/tools/definitions/get-forecast.tool.js')).getForecastTool;
+    gridFetch = vi.fn(async () => json(gustGrid));
+    fetchFake = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/points/'))
+        return json({ properties: { ...pointsResponse.properties, forecastGridData: gridUrl } });
+      if (url === gridUrl) return gridFetch(url, init);
+      if (
+        url === pointsResponse.properties.forecast ||
+        url === pointsResponse.properties.forecastHourly
+      )
+        return json(forecastResponse);
+      throw new Error(`Unexpected route: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchFake);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('reads amounts and gusts from one grid response', async () => {
+    const { data } = await runBoth();
+    expect(data.periods.map((p) => p.windGustKmh)).toEqual([30, 19]);
+    expect(data.precipitationAmounts).toHaveLength(3);
+    // The fixture's grid is months old, so only the stale-data sentence may appear.
+    expect(data.notice ?? '').not.toMatch(/amounts|gusts/i);
+    expect(gridFetch).toHaveBeenCalledTimes(1);
+    expect(fetchFake).toHaveBeenCalledTimes(3);
+  });
+
+  it('names a missing forecastGridData URL for gusts alone, with no grid request', async () => {
+    fetchFake.mockImplementation(async (url) =>
+      url.includes('/points/') ? json(pointsResponse) : json(forecastResponse),
+    );
+    const result = await runToolContract(tool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_gusts: true,
+    });
+    const data = result.structuredContent as {
+      notice?: string;
+      periods: { temperature: number }[];
+    };
+    expect(data.notice).toMatch(/ Wind gusts unavailable: NWS supplied no forecastGridData URL\.$/);
+    expect(data.periods.map((p) => p.temperature)).toEqual([62, 45]);
+    for (const period of data.periods) expect(period).not.toHaveProperty('windGustKmh');
+    expect(fetchFake).toHaveBeenCalledTimes(2);
+  });
+
+  const layerProblems: [string, unknown, string][] = [
+    ['a missing windGust layer', grid, 'the NWS forecast grid has no windGust layer'],
+    [
+      'a layer in m/s',
+      { ...windGust, uom: 'wmoUnit:m_s-1' },
+      'the NWS windGust layer is not in km/h',
+    ],
+    ['a layer with no unit', { values: windGust.values }, 'the NWS windGust layer is not in km/h'],
+    // The interval grammar is tabled in wind-gust.test.ts; one refusal proves the wiring.
+    [
+      'an interval in minutes',
+      {
+        ...windGust,
+        values: [...windGust.values, { validTime: '2026-04-03T12:00:00+00:00/PT30M', value: 20 }],
+      },
+      'the NWS windGust layer holds an interval',
+    ],
+    [
+      'values that are not a list',
+      { uom: 'wmoUnit:km_h-1', values: {} },
+      'the NWS windGust layer is unreadable',
+    ],
+    [
+      'a string value',
+      {
+        uom: 'wmoUnit:km_h-1',
+        values: [{ validTime: windGust.values[0]!.validTime, value: '30' }],
+      },
+      'the NWS windGust layer is unreadable',
+    ],
+  ];
+
+  it.each(layerProblems)(
+    'keeps periods and amounts and leaves windGustKmh off every period for %s',
+    async (_label, layer, reason) => {
+      gridFetch.mockImplementation(async () =>
+        json({
+          properties: {
+            ...grid.properties,
+            ...(layer === grid ? {} : { windGust: layer }),
+          },
+        }),
+      );
+      const { data, text } = await runBoth();
+      expect(data.periods.map((p) => p.temperature)).toEqual([62, 45]);
+      for (const period of data.periods) expect(period).not.toHaveProperty('windGustKmh');
+      expect(data.precipitationAmounts).toHaveLength(3);
+      expect(data.notice).toContain(`Wind gusts unavailable: ${reason}`);
+      expect(data.notice).not.toContain('amounts');
+      expect(text).toContain(reason);
+      expect(text).not.toMatch(/gusts \d/);
+      expect(gridFetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([400, 403, 404, 422, 503, 504, 'invalid-json'] as const)(
+    'keeps the forecast and names both gaps when the grid fetch fails: %s',
+    async (failure) => {
+      vi.useFakeTimers();
+      gridFetch.mockImplementation(async () =>
+        failure === 'invalid-json' ? new Response('broken') : json({}, failure),
+      );
+      const pending = runBoth();
+      await vi.runAllTimersAsync();
+      const { data } = await pending;
+      expect(data.periods.map((p) => p.temperature)).toEqual([62, 45]);
+      for (const period of data.periods) expect(period).not.toHaveProperty('windGustKmh');
+      expect(data).not.toHaveProperty('precipitationAmounts');
+      // One notice, the amounts sentence then the gust sentence, after the stale-data one.
+      const tail =
+        ' Precipitation amounts unavailable from NWS; the main forecast is still available. Retry include_amounts on a later call. Wind gusts unavailable from NWS; the main forecast is still available. Retry include_gusts on a later call.';
+      expect(data.notice?.slice(-tail.length)).toBe(tail);
+      expect(gridFetch).toHaveBeenCalledTimes(failure === 503 || failure === 504 ? 3 : 1);
+    },
+  );
+
+  it('answers within the eight-second grid budget when the grid body stalls', async () => {
+    vi.useFakeTimers();
+    fakeTimeoutSignals();
+    gridFetch.mockImplementation(
+      async (_url, init) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init!.signal!.addEventListener(
+                'abort',
+                () => controller.error(init!.signal!.reason),
+                { once: true },
+              );
+            },
+          }),
+        ),
+    );
+    let settled = false;
+    const pending = service
+      .getNwsService()
+      .getForecast(47.6, -122.3, false, createMockContext(), { gusts: true })
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+    expect(result.forecast.periods.map((p) => p.temperature)).toEqual([62, 45]);
+    for (const period of result.forecast.periods) expect(period).not.toHaveProperty('windGustKmh');
+    expect(result.gustsNotice).toContain('Wind gusts unavailable from NWS');
+    expect(gridFetch).toHaveBeenCalledTimes(1);
+  });
+
+  // A 504 is retried, then reaches the grid read as a Timeout-coded error.
+  it.each([
+    [400, 1],
+    [403, 1],
+    [422, 1],
+    [504, 3],
+  ] as const)(
+    'keeps the forecast when the gust-only grid read answers %s',
+    async (status, attempts) => {
+      vi.useFakeTimers();
+      gridFetch.mockImplementation(async () => json({ detail: 'Invalid grid request' }, status));
+      const pending = service
+        .getNwsService()
+        .getForecast(47.6, -122.3, false, createMockContext(), { gusts: true });
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.forecast.periods.map((p) => p.temperature)).toEqual([62, 45]);
+      for (const period of result.forecast.periods)
+        expect(period).not.toHaveProperty('windGustKmh');
+      expect(result.gustsNotice).toBe(
+        'Wind gusts unavailable from NWS; the main forecast is still available. Retry include_gusts on a later call.',
+      );
+      expect(gridFetch).toHaveBeenCalledTimes(attempts);
+    },
+  );
+
+  it('propagates a caller cancellation of the gust-only grid read instead of degrading', async () => {
+    const controller = new AbortController();
+    gridFetch.mockImplementation(async () => {
+      controller.abort();
+      throw controller.signal.reason;
+    });
+    await expect(
+      service
+        .getNwsService()
+        .getForecast(47.6, -122.3, false, createMockContext({ signal: controller.signal }), {
+          gusts: true,
+        }),
+    ).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+    expect(gridFetch).toHaveBeenCalledTimes(1);
+  });
 });

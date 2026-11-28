@@ -14,7 +14,6 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
-import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertSearchResult, NwsService } from '@/services/nws/nws-service.js';
 import { windowAlertMessages } from '../fixtures/nws-responses.js';
@@ -1065,7 +1064,6 @@ describe('nws_search_alerts extended', () => {
       });
 
       afterEach(() => {
-        metrics.disable();
         vi.restoreAllMocks();
       });
 

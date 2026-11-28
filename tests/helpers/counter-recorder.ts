@@ -4,6 +4,7 @@
  */
 
 import { type Attributes, createNoopMeter, type MeterProvider, metrics } from '@opentelemetry/api';
+import { onTestFinished } from 'vitest';
 
 /** One `add()` call on a counter. */
 export interface RecordedCount {
@@ -14,7 +15,8 @@ export interface RecordedCount {
 
 /**
  * Installs a global meter provider whose counters push every `add()` into the returned
- * array. `metrics.disable()` in teardown removes it.
+ * array, for the current test only: it is removed when the test finishes. Call it inside
+ * a test or a `beforeEach`.
  */
 export function recordCounters(): RecordedCount[] {
   const recorded: RecordedCount[] = [];
@@ -26,5 +28,6 @@ export function recordCounters(): RecordedCount[] {
   });
   const provider: MeterProvider = { getMeter: () => meter };
   metrics.setGlobalMeterProvider(provider);
+  onTestFinished(() => metrics.disable());
   return recorded;
 }

@@ -11,7 +11,6 @@ import {
   type MockContextLogger,
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
-import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { invalidCursor } from '@/mcp-server/tools/page-limit.js';
 import { type RecordedCount, recordCounters } from '../helpers/counter-recorder.js';
@@ -181,7 +180,6 @@ describe('clampPageLimit', () => {
   });
 
   afterEach(() => {
-    metrics.disable();
     vi.restoreAllMocks();
   });
 

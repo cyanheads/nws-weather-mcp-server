@@ -12,7 +12,6 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
-import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ForecastResult } from '@/services/nws/nws-service.js';
 import {
@@ -1071,11 +1070,7 @@ describe('nws_get_forecast', () => {
     it('counts the clamp under this tool’s name', async () => {
       const recorded = recordCounters();
 
-      try {
-        await call(hourlyForecast(10), { hourly: true, limit: 157 });
-      } finally {
-        metrics.disable();
-      }
+      await call(hourlyForecast(10), { hourly: true, limit: 157 });
 
       expect(recorded).toEqual([
         {

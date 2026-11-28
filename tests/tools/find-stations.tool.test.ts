@@ -6,7 +6,6 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
-import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FindStationsResult } from '@/services/nws/nws-service.js';
 import { recordCounters } from '../helpers/counter-recorder.js';
@@ -498,11 +497,7 @@ describe('nws_find_stations', () => {
         const recorded = recordCounters();
         mockFindStations.mockResolvedValue(stationList(12));
 
-        try {
-          await call({ limit: 501 });
-        } finally {
-          metrics.disable();
-        }
+        await call({ limit: 501 });
 
         expect(recorded).toEqual([
           {

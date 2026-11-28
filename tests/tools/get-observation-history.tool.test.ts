@@ -14,7 +14,6 @@ import {
   runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { encodeCursor } from '@cyanheads/mcp-ts-core/utils';
-import { metrics } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { formatTimestamp } from '@/mcp-server/tools/format-utils.js';
 import { observationFeature, stationInfoResponse } from '../fixtures/nws-responses.js';
@@ -686,11 +685,7 @@ describe('nws_get_observation_history', () => {
       const recorded = recordCounters();
       http.route(stationRoute(), observationsRoute(history(5)));
 
-      try {
-        successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 500 }));
-      } finally {
-        metrics.disable();
-      }
+      successOf(await runToolContract(tool, { station_id: 'KSEA', limit: 500 }));
 
       expect(recorded).toEqual([
         {

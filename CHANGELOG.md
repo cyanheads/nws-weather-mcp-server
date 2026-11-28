@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.12.2](changelog/0.12.x/0.12.2.md) — 2026-11-27
+
+Raw METAR reports on observations, marine text forecasts (CWF, NSH, GLF, OFF) in nws_get_office_discussion, wind gusts per forecast period, a notice when the product behind a zone forecast has expired, distance and elevation from the requested point, and page limits up to the NWS page maximum.
+
 ## [0.12.1](changelog/0.12.x/0.12.1.md) — 2026-11-11
 
 Search alert messages issued over the past 7 days, including expired warnings; return sea-level pressure beside the altimeter setting; flag expired products and misread zone forecast times.

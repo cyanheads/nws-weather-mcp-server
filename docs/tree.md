@@ -1,6 +1,6 @@
 # nws-weather-mcp-server - Directory Structure
 
-Generated on: 2026-11-11 14:52:21
+Generated on: 2026-11-28 04:24:29
 
 ```text
 nws-weather-mcp-server/
@@ -175,9 +175,11 @@ nws-weather-mcp-server/
 │   ├── services/
 │   │   └── nws/
 │   │       ├── interior-point.ts
+│   │       ├── marine-products.ts
 │   │       ├── nws-service.ts
 │   │       ├── product-sections.ts
-│   │       └── types.ts
+│   │       ├── types.ts
+│   │       └── wind-gust.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -186,20 +188,33 @@ nws-weather-mcp-server/
 │   │   ├── products/
 │   │   │   ├── afc-afd.json
 │   │   │   ├── akq-zfp.json
+│   │   │   ├── alu-cwf.json
 │   │   │   ├── bis-fwf.json
 │   │   │   ├── box-afd.json
 │   │   │   ├── dvn-sps.json
+│   │   │   ├── gum-cwf.json
 │   │   │   ├── key-zfp.json
 │   │   │   ├── lot-hwo.json
+│   │   │   ├── lot-nsh.json
 │   │   │   ├── lox-afd.json
+│   │   │   ├── ls-glf.json
+│   │   │   ├── nt4-off.json
+│   │   │   ├── nt5-off.json
 │   │   │   ├── otx-zfp.json
 │   │   │   ├── oun-sps.json
+│   │   │   ├── ppg-cwf.json
 │   │   │   ├── riw-fwf.json
 │   │   │   ├── sew-afd.wire.json
+│   │   │   ├── sew-cwf.json
 │   │   │   ├── sew-zfp.json
 │   │   │   ├── slc-afd.json
+│   │   │   ├── sto-zfp-1833.json
+│   │   │   ├── sto-zfp.json
 │   │   │   └── twc-fwf.json
 │   │   └── nws-responses.ts
+│   ├── helpers/
+│   │   ├── counter-recorder.ts
+│   │   └── fake-timeout-signals.ts
 │   ├── http/
 │   │   └── error-contract.test.ts
 │   ├── prompts/
@@ -211,9 +226,11 @@ nws-weather-mcp-server/
 │   │   └── nws/
 │   │       ├── forecast-amounts.test.ts
 │   │       ├── interior-point.test.ts
+│   │       ├── marine-products.test.ts
 │   │       ├── nws-service-extended.test.ts
 │   │       ├── nws-service.test.ts
-│   │       └── product-sections.test.ts
+│   │       ├── product-sections.test.ts
+│   │       └── wind-gust.test.ts
 │   └── tools/
 │       ├── count-vocabulary.test.ts
 │       ├── date-time.test.ts
@@ -234,7 +251,8 @@ nws-weather-mcp-server/
 │       ├── search-alerts.tool.test.ts
 │       ├── security.test.ts
 │       ├── upstream-availability-contract.test.ts
-│       └── zone-forecast-extended.test.ts
+│       ├── zone-forecast-extended.test.ts
+│       └── zone-forecast-source.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

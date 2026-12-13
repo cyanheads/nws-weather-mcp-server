@@ -1616,9 +1616,8 @@ const ZONE_SOURCE_PRODUCT_TYPES: ReadonlyMap<unknown, ZoneSourceProductType> = n
 const SOURCE_CHECK_RETRIES = 1;
 
 /** `/zones/forecast?id=` answer: the zone's record without its geometry (a full record runs to ~740 KB). */
-const zoneFeatureSchema = z.object({ properties: z.unknown() });
 const zoneRecordListSchema = z.object({
-  features: z.tuple([zoneFeatureSchema], zoneFeatureSchema),
+  features: z.tuple([zoneRecordSchema], z.unknown()),
 });
 
 /**
@@ -2493,7 +2492,8 @@ export class NwsService {
             'NWS zone record response is unusable.',
             recordUrl,
           );
-          zoneRecord = readZoneRecordFields(records.features[0]);
+          const { type, gridIdentifier } = records.features[0].properties;
+          zoneRecord = { type, gridIdentifier };
           this.zoneRecordCache.set(zoneId, zoneRecord);
         }
         const { type, gridIdentifier } = zoneRecord;

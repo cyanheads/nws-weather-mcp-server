@@ -556,9 +556,13 @@ describe('nws_get_zone_forecast source product check (issue #84)', () => {
       expect(calls).toEqual([forecastUrl('CAZ121'), recordUrl('CAZ121'), latestUrl('ZFP', 'STO')]);
     });
 
-    it('never caches failed or malformed zone record reads', async () => {
+    it.each<[string, unknown]>([
+      ['an empty feature list', { features: [] }],
+      ['a feature without properties', { features: [{}] }],
+      ['a feature with null properties', { features: [{ properties: null }] }],
+    ])('never caches failed or malformed zone record reads (%s)', async (_label, badBody) => {
       routeCaz121();
-      route({ [recordUrl('CAZ121')]: { features: [] } });
+      route({ [recordUrl('CAZ121')]: badBody });
 
       const first = await call('CAZ121');
       expect(noticeOf(first)).toBe(unchecked('NWS did not return the zone record'));

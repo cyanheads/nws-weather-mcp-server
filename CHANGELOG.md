@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.13.0](changelog/0.13.x/0.13.0.md) — 2026-12-13 · ⚠️ Breaking
+
+Zod boundary parsing for NWS responses (nullable distanceKm and bearing on nws_find_stations), bounded /points and zone-record caches, shared 55s multi-hop deadline, K-prefix ICAO hints, alert polygon geometry, include_sky_cover on nws_get_forecast, and opt-in usage reports.
+
 ## [0.12.2](changelog/0.12.x/0.12.2.md) — 2026-11-27
 
 Raw METAR reports on observations, marine text forecasts (CWF, NSH, GLF, OFF) in nws_get_office_discussion, wind gusts per forecast period, a notice when the product behind a zone forecast has expired, distance and elevation from the requested point, and page limits up to the NWS page maximum.

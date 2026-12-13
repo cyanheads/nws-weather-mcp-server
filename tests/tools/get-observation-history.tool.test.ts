@@ -216,6 +216,159 @@ describe('nws_get_observation_history', () => {
       // One first attempt plus the two retries.
       expect(listCalls()).toHaveLength(3);
     });
+
+    it.each(['SEA', 'sea', ' sea '])(
+      'surfaces KSEA suggestion and recovery hint on both surfaces for 3-letter %j (issue #94)',
+      async (stationId) => {
+        const kseaHint =
+          'Retry with station_id "KSEA", or use nws_find_stations to discover valid station IDs near a coordinate.';
+        http.route(
+          { match: `${API}/stations/SEA`, respond: () => json({}, 404) },
+          {
+            match: (request: Request) =>
+              new URL(request.url).pathname === '/stations/SEA/observations',
+            respond: () => json({ features: [] }),
+          },
+          stationRoute(),
+        );
+
+        const { error, text } = errorOf(await runToolContract(tool, { station_id: stationId }));
+
+        expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+        expect(error.message).toBe(
+          "Station 'SEA' not found. Did you mean KSEA (Seattle, Seattle-Tacoma International Airport)?",
+        );
+        expect(error.data?.reason).toBe('station_not_found');
+        expect(error.data?.recovery?.hint).toBe(kseaHint);
+        expect(text).toContain(
+          "Station 'SEA' not found. Did you mean KSEA (Seattle, Seattle-Tacoma International Airport)?",
+        );
+        expect(text).toContain(`Recovery: ${kseaHint}`);
+      },
+    );
+
+    it('omits parentheses when K{id} station metadata has blank name (issue #94)', async () => {
+      http.route(
+        { match: `${API}/stations/SEA`, respond: () => json({}, 404) },
+        {
+          match: (request: Request) =>
+            new URL(request.url).pathname === '/stations/SEA/observations',
+          respond: () => json({ features: [] }),
+        },
+        stationRoute({ properties: { stationIdentifier: 'KSEA', name: '  ' } }),
+      );
+
+      const { error, text } = errorOf(await runToolContract(tool, { station_id: 'SEA' }));
+
+      expect(error.message).toBe("Station 'SEA' not found. Did you mean KSEA?");
+      expect(text).toContain("Station 'SEA' not found. Did you mean KSEA?");
+      expect(text).not.toContain('()');
+    });
+
+    it('degrades to default contract recovery when K{id} misses or errors (issue #94)', async () => {
+      const defaultRecovery = tool.errors?.find((e) => e.reason === 'station_not_found')?.recovery;
+      http.route(
+        { match: `${API}/stations/ANC`, respond: () => json({}, 404) },
+        {
+          match: (request: Request) =>
+            new URL(request.url).pathname === '/stations/ANC/observations',
+          respond: () => json({ features: [] }),
+        },
+        { match: `${API}/stations/KANC`, respond: () => json({}, 404) },
+      );
+
+      const { error, text } = errorOf(await runToolContract(tool, { station_id: 'ANC' }));
+
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.message).toBe("Station 'ANC' not found.");
+      expect(error.data?.reason).toBe('station_not_found');
+      expect(error.data?.recovery?.hint).toBe(defaultRecovery);
+      expect(text).toContain(`Recovery: ${defaultRecovery}`);
+      expect(text).not.toContain('Did you mean');
+    });
+
+    it.each(['123', 'S43'])('never probes K{id} for non-3-letter %j (issue #94)', async (id) => {
+      const defaultRecovery = tool.errors?.find((e) => e.reason === 'station_not_found')?.recovery;
+      http.route(
+        { match: `${API}/stations/${id}`, respond: () => json({}, 404) },
+        {
+          match: (request: Request) =>
+            new URL(request.url).pathname === `/stations/${id}/observations`,
+          respond: () => json({ features: [] }),
+        },
+      );
+
+      const { error } = errorOf(await runToolContract(tool, { station_id: id }));
+
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.data?.reason).toBe('station_not_found');
+      expect(error.data?.recovery?.hint).toBe(defaultRecovery);
+      expect(http.calls).toHaveLength(2);
+    });
+
+    it('skips K{id} probe on primary 5xx and degrades on probe 5xx (issue #94)', async () => {
+      const defaultRecovery = tool.errors?.find((e) => e.reason === 'station_not_found')?.recovery;
+      http.route(
+        { match: `${API}/stations/SEA`, respond: () => json({}, 503) },
+        {
+          match: (request: Request) =>
+            new URL(request.url).pathname === '/stations/SEA/observations',
+          respond: () => json({ features: [] }),
+        },
+      );
+
+      const primary = errorOf(await runToolContract(tool, { station_id: 'SEA' }));
+      expect(primary.error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      expect(http.calls.some((c) => c.request.url.endsWith('/stations/KSEA'))).toBe(false);
+
+      http.restore();
+      http = createFetchMock([
+        { match: `${API}/stations/SEA`, respond: () => json({}, 404) },
+        {
+          match: (request: Request) =>
+            new URL(request.url).pathname === '/stations/SEA/observations',
+          respond: () => json({ features: [] }),
+        },
+        { match: `${API}/stations/KSEA`, respond: () => json({}, 500) },
+      ]);
+      http.install();
+
+      const degraded = errorOf(await runToolContract(tool, { station_id: 'SEA' }));
+      expect(degraded.error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(degraded.error.message).toBe("Station 'SEA' not found.");
+      expect(degraded.error.data?.recovery?.hint).toBe(defaultRecovery);
+    });
+
+    it('propagates RequestCancelled when caller aborts during K{id} probe (issue #94)', async () => {
+      const controller = new AbortController();
+      http.route(
+        { match: `${API}/stations/SEA`, respond: () => json({}, 404) },
+        {
+          match: (request: Request) =>
+            new URL(request.url).pathname === '/stations/SEA/observations',
+          respond: () => json({ features: [] }),
+        },
+        {
+          match: `${API}/stations/KSEA`,
+          respond: (request: Request) =>
+            new Promise<Response>((_resolve, reject) => {
+              request.signal.addEventListener('abort', () => {
+                reject(request.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              });
+              controller.abort(new DOMException('Caller disconnected', 'AbortError'));
+            }),
+        },
+      );
+
+      const { error } = errorOf(
+        await runToolContract(
+          tool,
+          { station_id: 'SEA' },
+          { context: { signal: controller.signal } },
+        ),
+      );
+      expect(error.code).toBe(JsonRpcErrorCode.RequestCancelled);
+    });
   });
 
   // ---------------------------------------------------------------------------

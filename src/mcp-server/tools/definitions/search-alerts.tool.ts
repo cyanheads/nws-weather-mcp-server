@@ -7,7 +7,8 @@
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, encodeCursor, escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { getNwsService } from '@/services/nws/nws-service.js';
+import { withCallDeadline } from '@/services/nws/call-deadline.js';
+import { type AlertSearchResult, getNwsService } from '@/services/nws/nws-service.js';
 import type { Alert } from '@/services/nws/types.js';
 import { alertMarkdownLines, alertOutputSchema, toAlertOutput } from '../alert-output.js';
 import { DATE_TIME_INPUT_PATTERN, parseDateTime } from '../date-time.js';
@@ -644,11 +645,34 @@ async function windowPage(
       : undefined;
   const keptSince = retention ? '' : ` NWS keeps alert messages for 7 days, back to ${cutoff}.`;
 
-  // `/alerts` matches an event by its exact name, so each term resolves to the
-  // type names it matches in part. A term that matches none must not reach NWS
-  // as an empty filter, which would widen the search to every message.
-  const eventTypes = filters.event && (await service.matchAlertEventTypes(filters.event, ctx));
-  if (eventTypes?.length === 0) {
+  const seen = keyset?.seen ?? new Set<string>();
+  // `readCursor` holds `seen` to MAX_CARRIED_IDS, so a page holds at least one.
+  const pageSize = Math.min(limit, MAX_UPSTREAM_LIMIT - 1 - seen.size);
+
+  const fetchWindow = async (callCtx: Context): Promise<AlertSearchResult | undefined> => {
+    // `/alerts` matches an event by its exact name, so each term resolves to the
+    // type names it matches in part. A term that matches none must not reach NWS
+    // as an empty filter, which would widen the search to every message.
+    const eventTypes =
+      filters.event && (await service.matchAlertEventTypes(filters.event, callCtx));
+    if (eventTypes?.length === 0) return undefined;
+
+    return service.searchAlertWindow(
+      {
+        ...filters,
+        event: eventTypes,
+        end: keyset?.sent ?? filters.end,
+        limit: seen.size + pageSize + 1,
+      },
+      callCtx,
+    );
+  };
+
+  // Hold the 2-hop `/alerts/types` -> `/alerts` chain under the shared 55-second call deadline.
+  const result = filters.event
+    ? await withCallDeadline(ctx, (deadlineCtx) => fetchWindow(deadlineCtx))
+    : await fetchWindow(ctx);
+  if (!result) {
     return {
       alerts: [],
       notice: composeNotice(
@@ -657,19 +681,6 @@ async function windowPage(
       ),
     };
   }
-
-  const seen = keyset?.seen ?? new Set<string>();
-  // `readCursor` holds `seen` to MAX_CARRIED_IDS, so a page holds at least one.
-  const pageSize = Math.min(limit, MAX_UPSTREAM_LIMIT - 1 - seen.size);
-  const result = await service.searchAlertWindow(
-    {
-      ...filters,
-      event: eventTypes,
-      end: keyset?.sent ?? filters.end,
-      limit: seen.size + pageSize + 1,
-    },
-    ctx,
-  );
   const unseen = result.alerts.filter((alert) => !seen.has(alert.id));
   const alerts = unseen.slice(0, pageSize);
   const last = unseen.length > pageSize ? alerts.at(-1) : undefined;

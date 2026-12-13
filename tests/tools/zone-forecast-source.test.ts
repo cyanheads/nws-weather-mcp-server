@@ -528,4 +528,160 @@ describe('nws_get_zone_forecast source product check (issue #84)', () => {
       expect(calls).toEqual(expected);
     });
   });
+
+  describe('zone record caching (issue #91)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-28T01:40:00Z'));
+    });
+
+    it('caches successful zone record lookups for 1 hour and still fetches forecast + latest product', async () => {
+      routeCaz121();
+
+      const first = await call('CAZ121');
+      expect(noticeOf(first)).toBe(CAZ121_EXPIRED);
+      expect(calls).toEqual([forecastUrl('CAZ121'), recordUrl('CAZ121'), latestUrl('ZFP', 'STO')]);
+
+      calls.length = 0;
+      vi.advanceTimersByTime(3_599_000);
+      const second = await call('CAZ121');
+      expect(noticeOf(second)).toBe(CAZ121_EXPIRED);
+      expect(calls).toEqual([forecastUrl('CAZ121'), latestUrl('ZFP', 'STO')]);
+
+      // Past 1-hour TTL, the expired record entry is deleted and re-fetched.
+      calls.length = 0;
+      vi.advanceTimersByTime(1_000);
+      const third = await call('CAZ121');
+      expect(noticeOf(third)).toBe(CAZ121_EXPIRED);
+      expect(calls).toEqual([forecastUrl('CAZ121'), recordUrl('CAZ121'), latestUrl('ZFP', 'STO')]);
+    });
+
+    it('never caches failed or malformed zone record reads', async () => {
+      routeCaz121();
+      route({ [recordUrl('CAZ121')]: { features: [] } });
+
+      const first = await call('CAZ121');
+      expect(noticeOf(first)).toBe(unchecked('NWS did not return the zone record'));
+      expect(calls).toEqual([forecastUrl('CAZ121'), recordUrl('CAZ121')]);
+
+      // Subsequent call when NWS recovers must fetch the zone record again and succeed.
+      calls.length = 0;
+      route({ [recordUrl('CAZ121')]: caz121ZoneRecordList });
+      const second = await call('CAZ121');
+      expect(noticeOf(second)).toBe(CAZ121_EXPIRED);
+      expect(calls).toEqual([forecastUrl('CAZ121'), recordUrl('CAZ121'), latestUrl('ZFP', 'STO')]);
+    });
+
+    it('keeps error-path probeRecord uncached across repeat unavailable zone calls', async () => {
+      route({
+        [forecastUrl('AKZ829')]: () => json(notFoundProblem, 404),
+        [probeUrl('AKZ829')]: zoneRecordResponse,
+      });
+
+      const first = await call('AKZ829');
+      expect(first.isError).toBe(true);
+      expect(calls).toEqual([forecastUrl('AKZ829'), probeUrl('AKZ829')]);
+
+      calls.length = 0;
+      const second = await call('AKZ829');
+      expect(second.isError).toBe(true);
+      expect(calls).toEqual([forecastUrl('AKZ829'), probeUrl('AKZ829')]);
+    });
+  });
+
+  describe('outer call deadline interaction with checkZoneSource (issue #92)', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-11-28T01:40:00Z'));
+    });
+
+    /**
+     * Shorten the 55-second outer call deadline to `outerMs` so tests can observe the outer
+     * deadline firing before `BEST_EFFORT_TIMEOUT_MS` (8 s).
+     */
+    function fakeShortOuterDeadline(outerMs: number): void {
+      fakeTimeoutSignals((ms) => (ms === 55_000 ? outerMs : ms));
+    }
+
+    it.each(['record', 'product'] as const)(
+      'degrades cleanly to %s_unread instead of Timeout when the outer 55 s deadline fires during checkZoneSource',
+      async (stage) => {
+        fakeShortOuterDeadline(4_000);
+        routeCaz121();
+        route({
+          [stage === 'record' ? recordUrl('CAZ121') : latestUrl('ZFP', 'STO')]: headersNever,
+        });
+
+        let settled = false;
+        const pending = call('CAZ121').then((result) => {
+          settled = true;
+          return result;
+        });
+
+        await vi.advanceTimersByTimeAsync(3_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+
+        const result = await pending;
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({
+          zoneId: 'CAZ121',
+          periods: caz121ZoneForecastResponse.properties.periods,
+        });
+        expect(noticeOf(result)).toBe(
+          unchecked(
+            stage === 'record'
+              ? 'NWS did not return the zone record'
+              : 'NWS did not return the newest ZFP on file for STO',
+          ),
+        );
+      },
+    );
+
+    it('fails with Timeout carrying the forecast URL when the outer deadline fires on the main hop', async () => {
+      fakeShortOuterDeadline(4_000);
+      routeCaz121();
+      route({ [forecastUrl('CAZ121')]: headersNever });
+
+      const pending = call('CAZ121');
+      await vi.advanceTimersByTimeAsync(4_000);
+      const result = await pending;
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: { timeoutMs: 55_000, url: forecastUrl('CAZ121') },
+        },
+      });
+      expect(textOf(result)).toContain(forecastUrl('CAZ121'));
+    });
+
+    it('keeps the original 500 when the outer deadline fires during error-path probeRecord', async () => {
+      fakeShortOuterDeadline(15_000);
+      let forecastAttempt = 0;
+      route({
+        [forecastUrl('AKZ829')]: () => {
+          forecastAttempt += 1;
+          return json(unexpectedProblem, 500);
+        },
+        [probeUrl('AKZ829')]: headersNever,
+      });
+
+      // 3 attempts of 500 with 2 s + 4 s backoff finish at 6 s; probeRecord hangs past outer deadline (15 s).
+      const pending = call('AKZ829');
+      await vi.advanceTimersByTimeAsync(15_000);
+      const result = await pending;
+
+      expect(forecastAttempt).toBe(3);
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.ServiceUnavailable,
+          data: { status: 500 },
+        },
+      });
+    });
+  });
 });

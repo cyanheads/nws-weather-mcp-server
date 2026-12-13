@@ -6,7 +6,13 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { interiorPoint } from '@/services/nws/interior-point.js';
+import {
+  type AlertGeometry,
+  AlertGeometrySchema,
+  cloneAlertGeometry,
+  interiorPoint,
+  parseAlertGeometry,
+} from '@/services/nws/interior-point.js';
 import {
   multiPolygonZoneRecordResponse,
   polygonZoneRecordResponse,
@@ -181,5 +187,293 @@ describe('interiorPoint', () => {
     },
   ])('returns undefined for $label', ({ geometry }) => {
     expect(interiorPoint(geometry)).toBeUndefined();
+  });
+});
+
+/** Captured live 21-vertex Flood Warning polygon (Maricopa, AZ, 2026-12-13). */
+const capturedFloodWarningPolygon = {
+  type: 'Polygon' as const,
+  coordinates: [
+    [
+      [-112.26, 33.39],
+      [-112.35, 33.39],
+      [-112.4, 33.41],
+      [-112.55, 33.37],
+      [-112.79, 33.32],
+      [-112.78, 33.21],
+      [-112.74, 33.18],
+      [-112.71, 33.05],
+      [-112.77, 33.03],
+      [-112.85, 33.06],
+      [-113.01, 33.08],
+      [-113.03, 33.06],
+      [-112.98, 33.02],
+      [-112.74, 32.97],
+      [-112.67, 33],
+      [-112.69, 33.2],
+      [-112.75, 33.23],
+      [-112.74, 33.3],
+      [-112.38, 33.37],
+      [-112.26, 33.38],
+      [-112.26, 33.39],
+    ],
+  ],
+};
+
+/** Captured live Severe Thunderstorm Warning polygon (Brazoria/Fort Bend, TX, 2026-12-13). */
+const capturedStormWarningPolygon = {
+  type: 'Polygon' as const,
+  coordinates: [
+    [
+      [-96.08, 28.93],
+      [-96.07, 29.22],
+      [-95.72, 29.48],
+      [-95.58, 29.11],
+      [-96.08, 28.93],
+    ],
+  ],
+};
+
+describe('parseAlertGeometry', () => {
+  it('accepts captured live NWS alert Polygon geometries verbatim', () => {
+    expect(parseAlertGeometry(capturedFloodWarningPolygon)).toEqual(capturedFloodWarningPolygon);
+    expect(parseAlertGeometry(capturedStormWarningPolygon)).toEqual(capturedStormWarningPolygon);
+  });
+
+  it('accepts a valid MultiPolygon including holes and a minimal 4-vertex ring', () => {
+    const multiPolygon = {
+      type: 'MultiPolygon',
+      coordinates: [
+        [square(0, 0, 10, 10), square(2, 2, 4, 4)],
+        [
+          [
+            [-122.4, 47.6],
+            [-122.3, 47.6],
+            [-122.35, 47.7],
+            [-122.4, 47.6],
+          ],
+        ],
+      ],
+    };
+    expect(parseAlertGeometry(multiPolygon)).toEqual(multiPolygon);
+    expect(AlertGeometrySchema.safeParse(multiPolygon).success).toBe(true);
+  });
+
+  it('accepts 3D [lon, lat, alt] positions', () => {
+    const polygon3d = {
+      type: 'Polygon',
+      coordinates: [
+        [
+          [-122.4, 47.6, 120.5],
+          [-122.3, 47.6, 125],
+          [-122.35, 47.7, 130],
+          [-122.4, 47.6, 120.5],
+        ],
+      ],
+    };
+    expect(parseAlertGeometry(polygon3d)).toEqual(polygon3d);
+  });
+
+  it('strips extra GeoJSON keys such as bbox on Polygon and MultiPolygon', () => {
+    const withBbox = {
+      ...capturedStormWarningPolygon,
+      bbox: [-96.08, 28.93, -95.58, 29.48],
+      crs: { type: 'name', properties: { name: 'EPSG:4326' } },
+    };
+    const parsedPoly = parseAlertGeometry(withBbox);
+    expect(parsedPoly).toEqual(capturedStormWarningPolygon);
+    expect(parsedPoly).not.toHaveProperty('bbox');
+    expect(parsedPoly).not.toHaveProperty('crs');
+
+    const multiWithExtra = {
+      type: 'MultiPolygon',
+      bbox: [0, 0, 1, 1],
+      coordinates: [[square(0, 0, 1, 1)]],
+    };
+    const parsedMulti = parseAlertGeometry(multiWithExtra);
+    expect(parsedMulti).toEqual({ type: 'MultiPolygon', coordinates: [[square(0, 0, 1, 1)]] });
+    expect(parsedMulti).not.toHaveProperty('bbox');
+  });
+
+  it.each([
+    { label: 'null', raw: null },
+    { label: 'undefined', raw: undefined },
+    { label: 'a primitive string', raw: 'Polygon' },
+    { label: 'an empty object', raw: {} },
+    { label: 'a Point', raw: { type: 'Point', coordinates: [-112.26, 33.39] } },
+    {
+      label: 'a LineString',
+      raw: {
+        type: 'LineString',
+        coordinates: [
+          [-112.26, 33.39],
+          [-112.35, 33.39],
+        ],
+      },
+    },
+    {
+      label: 'a MultiPoint',
+      raw: {
+        type: 'MultiPoint',
+        coordinates: [
+          [-112.26, 33.39],
+          [-112.35, 33.39],
+        ],
+      },
+    },
+    {
+      label: 'a MultiLineString',
+      raw: {
+        type: 'MultiLineString',
+        coordinates: [
+          [
+            [-112.26, 33.39],
+            [-112.35, 33.39],
+          ],
+        ],
+      },
+    },
+    {
+      label: 'a GeometryCollection',
+      raw: { type: 'GeometryCollection', geometries: [capturedStormWarningPolygon] },
+    },
+    { label: 'a Polygon with empty coordinates', raw: { type: 'Polygon', coordinates: [] } },
+    {
+      label: 'a Polygon with an empty ring',
+      raw: { type: 'Polygon', coordinates: [[]] },
+    },
+    {
+      label: 'a Polygon ring with fewer than 4 vertices (3)',
+      raw: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-112.26, 33.39],
+            [-112.35, 33.39],
+            [-112.26, 33.39],
+          ],
+        ],
+      },
+    },
+    {
+      label: 'a MultiPolygon with empty coordinates',
+      raw: { type: 'MultiPolygon', coordinates: [] },
+    },
+    {
+      label: 'a MultiPolygon containing an empty polygon',
+      raw: { type: 'MultiPolygon', coordinates: [[square(0, 0, 1, 1)], []] },
+    },
+    {
+      label: 'a 1-element position',
+      raw: {
+        type: 'Polygon',
+        coordinates: [[[-112.26], [-112.35, 33.39], [-112.4, 33.41], [-112.26, 33.39]]],
+      },
+    },
+    {
+      label: 'a 4-element position',
+      raw: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-112.26, 33.39, 100, 999],
+            [-112.35, 33.39],
+            [-112.4, 33.41],
+            [-112.26, 33.39],
+          ],
+        ],
+      },
+    },
+    {
+      label: 'NaN coordinates',
+      raw: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [Number.NaN, 33.39],
+            [-112.35, 33.39],
+            [-112.4, 33.41],
+            [-112.26, 33.39],
+          ],
+        ],
+      },
+    },
+    {
+      label: 'Infinity coordinates',
+      raw: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-112.26, Number.POSITIVE_INFINITY],
+            [-112.35, 33.39],
+            [-112.4, 33.41],
+            [-112.26, 33.39],
+          ],
+        ],
+      },
+    },
+    {
+      label: '-Infinity altitude',
+      raw: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-112.26, 33.39, Number.NEGATIVE_INFINITY],
+            [-112.35, 33.39],
+            [-112.4, 33.41],
+            [-112.26, 33.39],
+          ],
+        ],
+      },
+    },
+    {
+      label: 'non-numeric coordinates',
+      raw: {
+        type: 'Polygon',
+        coordinates: [
+          [
+            ['-112.26', '33.39'],
+            ['-112.35', '33.39'],
+            ['-112.4', '33.41'],
+            ['-112.26', '33.39'],
+          ],
+        ],
+      },
+    },
+  ])('returns null for $label', ({ raw }) => {
+    expect(parseAlertGeometry(raw)).toBeNull();
+  });
+});
+
+describe('cloneAlertGeometry', () => {
+  it('deep-clones a Polygon so mutating the clone leaves the original untouched', () => {
+    const original: AlertGeometry = capturedStormWarningPolygon;
+    const cloned = cloneAlertGeometry(original);
+
+    expect(cloned).toEqual(original);
+    expect(cloned).not.toBe(original);
+    if (cloned.type !== 'Polygon') throw new Error('expected Polygon');
+    cloned.coordinates[0]![0]![0] = 0;
+    cloned.coordinates.push(square(0, 0, 1, 1));
+
+    expect(original.coordinates).toHaveLength(1);
+    expect(original.coordinates[0]![0]![0]).toBe(-96.08);
+  });
+
+  it('deep-clones a MultiPolygon so mutating the clone leaves the original untouched', () => {
+    const original: AlertGeometry = {
+      type: 'MultiPolygon',
+      coordinates: [[square(0, 0, 1, 1)], [square(2, 2, 3, 3)]],
+    };
+    const cloned = cloneAlertGeometry(original);
+
+    expect(cloned).toEqual(original);
+    expect(cloned).not.toBe(original);
+    if (cloned.type !== 'MultiPolygon') throw new Error('expected MultiPolygon');
+    cloned.coordinates[0]![0]![0]![0] = 999;
+    cloned.coordinates.pop();
+
+    expect(original.coordinates).toHaveLength(2);
+    expect(original.coordinates[0]![0]![0]![0]).toBe(0);
   });
 });

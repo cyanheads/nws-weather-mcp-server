@@ -4,7 +4,12 @@
  * @module tests/services/nws/wind-gust
  */
 import { describe, expect, it } from 'vitest';
-import { peakWindGustKmh, readWindGustLayer } from '@/services/nws/wind-gust.js';
+import {
+  meanSkyCoverPct,
+  peakWindGustKmh,
+  readSkyCoverLayer,
+  readWindGustLayer,
+} from '@/services/nws/wind-gust.js';
 
 type GustValue = { validTime: unknown; value: unknown };
 
@@ -168,5 +173,249 @@ describe('peakWindGustKmh', () => {
   it('keeps a 0 km/h gust as 0, not as no value', () => {
     const intervals = intervalsOf([{ validTime: '2026-11-28T12:00:00+00:00/PT1H', value: 0 }]);
     expect(peakWindGustKmh(intervals, '2026-11-28T12:00:00Z', '2026-11-28T13:00:00Z')).toBe(0);
+  });
+
+  it('returns null when period bounds are unparseable, zero-length, or inverted', () => {
+    const intervals = intervalsOf([{ validTime: '2026-11-28T12:00:00+00:00/PT2H', value: 45 }]);
+    expect(peakWindGustKmh(intervals, 'not-a-date', '2026-11-28T13:00:00Z')).toBeNull();
+    expect(peakWindGustKmh(intervals, '2026-11-28T12:00:00Z', 'not-a-date')).toBeNull();
+    expect(peakWindGustKmh(intervals, '2026-11-28T12:30:00Z', '2026-11-28T12:30:00Z')).toBeNull();
+    expect(peakWindGustKmh(intervals, '2026-11-28T13:00:00Z', '2026-11-28T12:00:00Z')).toBeNull();
+  });
+});
+
+/** A grid body whose skyCover layer holds `values`, in percent unless `uom` says otherwise. */
+const skyGridWith = (values: GustValue[], uom: unknown = 'wmoUnit:percent') => ({
+  properties: { skyCover: { uom, values } },
+});
+
+/** Read a skyCover layer that must parse, and return its intervals. */
+function skyIntervalsOf(values: GustValue[]) {
+  const read = readSkyCoverLayer(skyGridWith(values));
+  if (!read.ok) throw new Error(`expected a readable skyCover layer, got: ${read.notice}`);
+  return read.intervals;
+}
+
+/** Captured live SEW/125,68 skyCover intervals covering 2026-12-13 through 2026-12-16. */
+const capturedSewSkyCover: GustValue[] = [
+  { validTime: '2026-12-13T18:00:00+00:00/PT1H', value: 91 },
+  { validTime: '2026-12-13T19:00:00+00:00/PT1H', value: 90 },
+  { validTime: '2026-12-13T20:00:00+00:00/PT1H', value: 88 },
+  { validTime: '2026-12-14T11:00:00+00:00/PT1H', value: 91 },
+  { validTime: '2026-12-14T12:00:00+00:00/PT3H', value: 92 },
+  { validTime: '2026-12-14T15:00:00+00:00/PT3H', value: 93 },
+  { validTime: '2026-12-14T18:00:00+00:00/PT3H', value: 94 },
+  { validTime: '2026-12-14T21:00:00+00:00/PT3H', value: 90 },
+  { validTime: '2026-12-15T00:00:00+00:00/PT6H', value: 100 },
+  { validTime: '2026-12-15T06:00:00+00:00/PT6H', value: 81 },
+  { validTime: '2026-12-15T12:00:00+00:00/PT3H', value: 56 },
+  { validTime: '2026-12-15T15:00:00+00:00/PT3H', value: 35 },
+  { validTime: '2026-12-15T18:00:00+00:00/PT3H', value: 24 },
+  { validTime: '2026-12-15T21:00:00+00:00/PT3H', value: 26 },
+  { validTime: '2026-12-16T00:00:00+00:00/PT3H', value: 30 },
+];
+
+/** Captured live SJU/162,132 skyCover intervals spanning PT1H through P1DT18H (42 h). */
+const capturedSjuSkyCover: GustValue[] = [
+  { validTime: '2026-12-13T12:00:00+00:00/PT1H', value: 60 },
+  { validTime: '2026-12-13T13:00:00+00:00/PT3H', value: 70 },
+  { validTime: '2026-12-13T16:00:00+00:00/PT3H', value: 50 },
+  { validTime: '2026-12-13T19:00:00+00:00/PT6H', value: 60 },
+  { validTime: '2026-12-14T01:00:00+00:00/PT3H', value: 70 },
+  { validTime: '2026-12-14T04:00:00+00:00/PT6H', value: 60 },
+  { validTime: '2026-12-14T10:00:00+00:00/PT3H', value: 50 },
+  { validTime: '2026-12-14T13:00:00+00:00/PT6H', value: 40 },
+  { validTime: '2026-12-14T19:00:00+00:00/PT9H', value: 50 },
+  { validTime: '2026-12-15T04:00:00+00:00/PT12H', value: 40 },
+  { validTime: '2026-12-15T16:00:00+00:00/P1D', value: 30 },
+  { validTime: '2026-12-16T16:00:00+00:00/PT18H', value: 50 },
+  { validTime: '2026-12-17T10:00:00+00:00/PT6H', value: 30 },
+  { validTime: '2026-12-17T16:00:00+00:00/PT6H', value: 5 },
+  { validTime: '2026-12-17T22:00:00+00:00/PT18H', value: 50 },
+  { validTime: '2026-12-18T16:00:00+00:00/PT6H', value: 60 },
+  { validTime: '2026-12-18T22:00:00+00:00/P1DT18H', value: 50 },
+  { validTime: '2026-12-20T16:00:00+00:00/PT6H', value: 20 },
+  { validTime: '2026-12-20T22:00:00+00:00/PT18H', value: 5 },
+];
+
+describe('readSkyCoverLayer', () => {
+  it('reads captured live SEW/125,68 and SJU/162,132 intervals including P1D and P1DT18H', () => {
+    expect(skyIntervalsOf(capturedSewSkyCover)).toHaveLength(capturedSewSkyCover.length);
+    const sju = skyIntervalsOf(capturedSjuSkyCover);
+    expect(sju).toHaveLength(19);
+    const multiDay = sju[16];
+    expect(multiDay).toEqual({
+      startMs: Date.parse('2026-12-18T22:00:00+00:00'),
+      endMs: Date.parse('2026-12-20T16:00:00+00:00'),
+      pct: 50,
+    });
+  });
+
+  it('reads an empty skyCover layer as one with no intervals', () => {
+    expect(skyIntervalsOf([])).toEqual([]);
+  });
+
+  it.each([
+    ['null grid', null],
+    ['no properties', {}],
+    ['no skyCover layer', { properties: { windGust: { uom: 'wmoUnit:km_h-1', values: [] } } }],
+  ])('names a grid with %s as missing the layer', (_label, body) => {
+    expect(readSkyCoverLayer(body)).toEqual({
+      ok: false,
+      notice: 'Sky cover unavailable: the NWS forecast grid has no skyCover layer.',
+    });
+  });
+
+  it.each([
+    ['a null layer', null],
+    ['a layer that is not an object', 'cloudy'],
+    ['values that are not a list', { uom: 'wmoUnit:percent', values: {} }],
+    [
+      'a string value',
+      skyGridWith([{ validTime: '2026-12-13T12:00:00Z/PT1H', value: '50' }]).properties.skyCover,
+    ],
+    [
+      'a NaN value',
+      skyGridWith([{ validTime: '2026-12-13T12:00:00Z/PT1H', value: Number.NaN }]).properties
+        .skyCover,
+    ],
+    [
+      'an Infinity value',
+      skyGridWith([{ validTime: '2026-12-13T12:00:00Z/PT1H', value: Number.POSITIVE_INFINITY }])
+        .properties.skyCover,
+    ],
+    ['a non-string validTime', skyGridWith([{ validTime: 123, value: 50 }]).properties.skyCover],
+  ])('names a layer with %s as unreadable', (_label, skyCover) => {
+    expect(readSkyCoverLayer({ properties: { skyCover } })).toEqual({
+      ok: false,
+      notice: 'Sky cover unavailable: the NWS skyCover layer is unreadable.',
+    });
+  });
+
+  it.each([
+    ['in km/h', { uom: 'wmoUnit:km_h-1', values: [] }],
+    ['in bare percent', { uom: 'percent', values: [] }],
+    ['with a null unit', { uom: null, values: [] }],
+    ['with no unit', { values: [] }],
+  ])('refuses a skyCover layer %s', (_label, skyCover) => {
+    expect(readSkyCoverLayer({ properties: { skyCover } })).toEqual({
+      ok: false,
+      notice: 'Sky cover unavailable: the NWS skyCover layer is not in percent.',
+    });
+  });
+
+  it.each([
+    ['a NOW start', 'NOW/PT3H'],
+    ['a minutes duration', '2026-12-13T12:00:00+00:00/PT30M'],
+    ['an empty duration', '2026-12-13T12:00:00+00:00/P'],
+    ['an impossible month', '2026-13-13T12:00:00+00:00/PT1H'],
+    ['a start/end interval', '2026-12-13T12:00:00+00:00/2026-12-13T13:00:00+00:00'],
+  ])('refuses %s (%j) for the whole skyCover layer', (_label, validTime) => {
+    const read = readSkyCoverLayer(
+      skyGridWith([
+        { validTime: '2026-12-13T12:00:00+00:00/PT1H', value: 50 },
+        { validTime, value: 80 },
+      ]),
+    );
+    expect(read).toEqual({
+      ok: false,
+      notice:
+        'Sky cover unavailable: the NWS skyCover layer holds an interval that is not a start time with a duration in days and hours.',
+    });
+  });
+});
+
+describe('meanSkyCoverPct', () => {
+  it('computes the exact duration-weighted mean on captured SEW/125,68 daily and hourly periods', () => {
+    const intervals = skyIntervalsOf(capturedSewSkyCover);
+
+    // Monday 06:00–18:00 PST (14Z–02Z): (1*92 + 3*93 + 3*94 + 3*90 + 2*100) / 12 = 93.583 -> 94
+    expect(
+      meanSkyCoverPct(intervals, '2026-12-14T06:00:00-08:00', '2026-12-14T18:00:00-08:00'),
+    ).toBe(94);
+
+    // Tuesday 06:00–18:00 PST (14Z–02Z): (1*56 + 3*35 + 3*24 + 3*26 + 2*30) / 12 = 30.916 -> 31
+    expect(
+      meanSkyCoverPct(intervals, '2026-12-15T06:00:00-08:00', '2026-12-15T18:00:00-08:00'),
+    ).toBe(31);
+
+    // Hourly period 11:00–12:00 PST (19Z–20Z): inside 19Z/PT1H @ 90%
+    expect(
+      meanSkyCoverPct(intervals, '2026-12-13T11:00:00-08:00', '2026-12-13T12:00:00-08:00'),
+    ).toBe(90);
+  });
+
+  it('handles captured SJU/162,132 P1DT18H multi-day spans and exact boundaries', () => {
+    const intervals = skyIntervalsOf(capturedSjuSkyCover);
+
+    // 2026-12-18T22:00Z/P1DT18H runs through 2026-12-20T16:00Z at 50%.
+    expect(meanSkyCoverPct(intervals, '2026-12-20T15:00:00Z', '2026-12-20T16:00:00Z')).toBe(50);
+
+    // Touching the end boundary at 16:00Z excludes the P1DT18H interval and uses 16:00Z/PT6H (20%).
+    expect(meanSkyCoverPct(intervals, '2026-12-20T16:00:00Z', '2026-12-20T17:00:00Z')).toBe(20);
+
+    // Straddling the 16:00Z seam: 2h @ 50% + 4h @ 20% = 180 / 6 = 30%.
+    expect(meanSkyCoverPct(intervals, '2026-12-20T14:00:00Z', '2026-12-20T20:00:00Z')).toBe(30);
+  });
+
+  it('weights straddling intervals by in-period overlap duration, not full interval length', () => {
+    // Period 14Z–18Z (4h): 12Z/PT3H overlaps 1h @ 10%, 15Z/PT6H overlaps 3h @ 90% -> (10 + 270)/4 = 70
+    const intervals = skyIntervalsOf([
+      { validTime: '2026-12-14T12:00:00+00:00/PT3H', value: 10 },
+      { validTime: '2026-12-14T15:00:00+00:00/PT6H', value: 90 },
+    ]);
+    expect(meanSkyCoverPct(intervals, '2026-12-14T14:00:00Z', '2026-12-14T18:00:00Z')).toBe(70);
+  });
+
+  it('excludes intervals that only touch the start or end boundary', () => {
+    const intervals = skyIntervalsOf([
+      { validTime: '2026-12-14T11:00:00+00:00/PT1H', value: 100 },
+      { validTime: '2026-12-14T12:00:00+00:00/PT1H', value: 40 },
+      { validTime: '2026-12-14T13:00:00+00:00/PT1H', value: 100 },
+    ]);
+    expect(meanSkyCoverPct(intervals, '2026-12-14T12:00:00Z', '2026-12-14T13:00:00Z')).toBe(40);
+  });
+
+  it('weights partial coverage and skips null intervals using covered non-null overlap only', () => {
+    // 12h period (12Z–00Z): 2h null + 4h @ 60% + 6h uncovered -> must be 60, never 20
+    const intervals = skyIntervalsOf([
+      { validTime: '2026-12-14T12:00:00+00:00/PT2H', value: null },
+      { validTime: '2026-12-14T14:00:00+00:00/PT4H', value: 60 },
+    ]);
+    expect(meanSkyCoverPct(intervals, '2026-12-14T12:00:00Z', '2026-12-15T00:00:00Z')).toBe(60);
+  });
+
+  it('preserves 0% sky cover as 0 and weights 0% alongside non-zero intervals', () => {
+    const clear = skyIntervalsOf([{ validTime: '2026-12-14T12:00:00+00:00/PT6H', value: 0 }]);
+    const clearMean = meanSkyCoverPct(clear, '2026-12-14T12:00:00Z', '2026-12-14T18:00:00Z');
+    expect(clearMean).toBe(0);
+    expect(Object.is(clearMean, -0)).toBe(false);
+
+    const mixed = skyIntervalsOf([
+      { validTime: '2026-12-14T12:00:00+00:00/PT3H', value: 0 },
+      { validTime: '2026-12-14T15:00:00+00:00/PT1H', value: 100 },
+    ]);
+    expect(meanSkyCoverPct(mixed, '2026-12-14T12:00:00Z', '2026-12-14T16:00:00Z')).toBe(25);
+  });
+
+  it('rounds raw without silent clamping', () => {
+    const intervals = skyIntervalsOf([
+      { validTime: '2026-12-14T12:00:00+00:00/PT1H', value: 104.6 },
+    ]);
+    expect(meanSkyCoverPct(intervals, '2026-12-14T12:00:00Z', '2026-12-14T13:00:00Z')).toBe(105);
+  });
+
+  it('returns null when nothing overlaps, only nulls overlap, or period bounds are invalid', () => {
+    const intervals = skyIntervalsOf([
+      { validTime: '2026-12-14T12:00:00+00:00/PT6H', value: null },
+      { validTime: '2026-12-14T20:00:00+00:00/PT1H', value: 50 },
+    ]);
+    expect(meanSkyCoverPct(intervals, '2026-12-14T13:00:00Z', '2026-12-14T14:00:00Z')).toBeNull();
+    expect(meanSkyCoverPct(intervals, '2026-12-16T00:00:00Z', '2026-12-16T12:00:00Z')).toBeNull();
+    expect(meanSkyCoverPct([], '2026-12-14T12:00:00Z', '2026-12-14T13:00:00Z')).toBeNull();
+    expect(meanSkyCoverPct(intervals, 'not-a-date', '2026-12-14T21:00:00Z')).toBeNull();
+    expect(meanSkyCoverPct(intervals, '2026-12-14T20:00:00Z', 'not-a-date')).toBeNull();
+    expect(meanSkyCoverPct(intervals, '2026-12-14T20:00:00Z', '2026-12-14T20:00:00Z')).toBeNull();
+    expect(meanSkyCoverPct(intervals, '2026-12-14T21:00:00Z', '2026-12-14T20:00:00Z')).toBeNull();
   });
 });

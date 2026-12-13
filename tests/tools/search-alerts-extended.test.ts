@@ -6,7 +6,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, requestCancelled, validationError } from '@cyanheads/mcp-ts-core/errors';
 import {
   createMockContext,
   getEnrichment,
@@ -15,9 +15,11 @@ import {
 } from '@cyanheads/mcp-ts-core/testing';
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MutableAlertGeometry } from '@/services/nws/interior-point.js';
 import type { AlertSearchResult, NwsService } from '@/services/nws/nws-service.js';
 import { windowAlertMessages } from '../fixtures/nws-responses.js';
 import { type RecordedCount, recordCounters } from '../helpers/counter-recorder.js';
+import { fakeTimeoutSignals } from '../helpers/fake-timeout-signals.js';
 
 /** The filters the tool hands the service, as the service declares them. */
 type SearchParams = Parameters<NwsService['searchAlerts']>[0];
@@ -45,7 +47,10 @@ const { searchAlertsTool } = await import('@/mcp-server/tools/definitions/search
  * The tool's `format()` alert element: the same fields as the service `Alert` but with a
  * mutable `affectedZones` array, so one fixture serves both the service mock and `format()`.
  */
-type AlertOutput = Parameters<NonNullable<typeof searchAlertsTool.format>>[0]['alerts'][number];
+type AlertOutput = Omit<
+  Parameters<NonNullable<typeof searchAlertsTool.format>>[0]['alerts'][number],
+  'geometry'
+> & { geometry: MutableAlertGeometry | null };
 
 function makeAlert(overrides: Partial<AlertOutput> = {}): AlertOutput {
   return {
@@ -72,6 +77,7 @@ function makeAlert(overrides: Partial<AlertOutput> = {}): AlertOutput {
     vtec: [],
     nwsHeadline: null,
     hazard: null,
+    geometry: null,
     ...overrides,
   };
 }
@@ -2365,6 +2371,121 @@ describe('nws_search_alerts extended', () => {
       expect(windowed.text).not.toContain('Total Alerts');
       expect(active.data).toMatchObject({ totalCount: 51, shown: 7 });
       expect(active.text).toContain('Total Alerts');
+    });
+
+    describe('shared 55-second call deadline on event-filtered windows (issue #92)', () => {
+      beforeEach(() => {
+        vi.useFakeTimers();
+        fakeTimeoutSignals();
+      });
+
+      afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      });
+
+      it('holds matchAlertEventTypes -> searchAlertWindow to one 55-second deadline with hop URL', async () => {
+        const windowUrl = 'https://api.weather.gov/alerts?event=Tornado+Warning&limit=26';
+        mockMatchAlertEventTypes.mockImplementation(
+          async (_terms, ctx) =>
+            new Promise((resolve, reject) => {
+              const signal = (ctx as { signal: AbortSignal }).signal;
+              const timer = setTimeout(() => resolve(['Tornado Warning']), 35_000);
+              signal.addEventListener(
+                'abort',
+                () => {
+                  clearTimeout(timer);
+                  reject(
+                    requestCancelled('NWS API request cancelled — the caller disconnected.', {
+                      url: 'https://api.weather.gov/alerts/types',
+                    }),
+                  );
+                },
+                { once: true },
+              );
+            }),
+        );
+        mockSearchAlertWindow.mockImplementation(
+          async (_params, ctx) =>
+            new Promise((_resolve, reject) => {
+              const signal = (ctx as { signal: AbortSignal }).signal;
+              signal.addEventListener(
+                'abort',
+                () =>
+                  reject(
+                    requestCancelled('NWS API request cancelled — the caller disconnected.', {
+                      url: windowUrl,
+                    }),
+                  ),
+                { once: true },
+              );
+            }),
+        );
+
+        let settled = false;
+        const pending = runToolContract(searchAlertsTool, {
+          ...WINDOW,
+          event: ['tornado'],
+        }).then((result) => {
+          settled = true;
+          return result;
+        });
+
+        await vi.advanceTimersByTimeAsync(54_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(settled).toBe(true);
+
+        const result = await pending;
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.Timeout,
+            data: { timeoutMs: 55_000, url: windowUrl },
+          },
+        });
+        const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
+        expect(text).toContain(windowUrl);
+      });
+
+      it('keeps genuine caller cancellation as RequestCancelled during the 2-hop window chain', async () => {
+        const caller = new AbortController();
+        mockMatchAlertEventTypes.mockResolvedValueOnce(['Tornado Warning']);
+        mockSearchAlertWindow.mockImplementation(
+          async (_params, ctx) =>
+            new Promise((_resolve, reject) => {
+              const signal = (ctx as { signal: AbortSignal }).signal;
+              signal.addEventListener(
+                'abort',
+                () =>
+                  reject(
+                    requestCancelled('NWS API request cancelled — the caller disconnected.', {
+                      url: 'https://api.weather.gov/alerts',
+                    }),
+                  ),
+                { once: true },
+              );
+            }),
+        );
+
+        const pending = runToolContract(
+          searchAlertsTool,
+          { ...WINDOW, event: ['tornado'] },
+          { context: { signal: caller.signal } },
+        );
+
+        await vi.advanceTimersByTimeAsync(10_000);
+        caller.abort();
+        await vi.advanceTimersByTimeAsync(50_000);
+        const result = await pending;
+
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.RequestCancelled,
+          },
+        });
+      });
     });
   });
 

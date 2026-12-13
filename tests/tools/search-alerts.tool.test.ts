@@ -6,7 +6,9 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { alertMarkdownLines, toAlertOutput } from '@/mcp-server/tools/alert-output.js';
 import { formatTimestamp } from '@/mcp-server/tools/format-utils.js';
+import type { MutableAlertGeometry } from '@/services/nws/interior-point.js';
 import type { AlertSearchResult } from '@/services/nws/nws-service.js';
 
 const mockSearchAlerts = vi.fn<() => Promise<AlertSearchResult>>();
@@ -43,6 +45,7 @@ const capParameters = {
   vtec: [] as string[],
   nwsHeadline: null as string | null,
   hazard: null as AlertOutput['hazard'],
+  geometry: null as MutableAlertGeometry | null,
 };
 
 const alertResult: AlertSearchResult = {
@@ -72,7 +75,10 @@ const alertResult: AlertSearchResult = {
  * The tool's `format()` alert element: the same fields as the service `Alert`,
  * with mutable arrays, so one fixture serves both the service mock and `format()`.
  */
-type AlertOutput = Parameters<NonNullable<typeof searchAlertsTool.format>>[0]['alerts'][number];
+type AlertOutput = Omit<
+  Parameters<NonNullable<typeof searchAlertsTool.format>>[0]['alerts'][number],
+  'geometry'
+> & { geometry: MutableAlertGeometry | null };
 
 /** The shared alert in the shape `format()` accepts, with per-test overrides. */
 function formatAlert(overrides: Partial<AlertOutput> = {}): AlertOutput {
@@ -82,6 +88,7 @@ function formatAlert(overrides: Partial<AlertOutput> = {}): AlertOutput {
     affectedZones: [...alert.affectedZones],
     references: [...alert.references],
     vtec: [...alert.vtec],
+    geometry: null,
     ...overrides,
   };
 }
@@ -738,6 +745,36 @@ describe('nws_search_alerts', () => {
       const text = (blocks[0] as { type: 'text'; text: string }).text;
       expect(text).toContain('CDT');
       expect(text).not.toContain('UTC-');
+    });
+
+    it('renders Geometry metadata inline code before description when non-null and clones geometry in toAlertOutput (issue #95)', () => {
+      const polygon: MutableAlertGeometry = {
+        type: 'Polygon',
+        coordinates: [
+          [
+            [-122.4, 47.5],
+            [-122.3, 47.5],
+            [-122.3, 47.6],
+            [-122.4, 47.5],
+          ],
+        ],
+      };
+      const serviceAlert = formatAlert({ geometry: polygon });
+      const output = toAlertOutput(serviceAlert);
+
+      expect(output.geometry).toEqual(polygon);
+      // Mutating the output geometry must not mutate the service Alert.
+      const outCoords = output.geometry!.coordinates as number[][][];
+      outCoords[0]![0]![0] = 0;
+      expect(polygon.coordinates[0]![0]![0]).toBe(-122.4);
+
+      const lines = alertMarkdownLines(formatAlert({ geometry: polygon }));
+      const text = lines.join('\n');
+      expect(text).toContain(`**Geometry:** \`${JSON.stringify(polygon)}\``);
+      expect(text.indexOf('**Geometry:**')).toBeLessThan(text.indexOf('```text'));
+      expect(alertMarkdownLines(formatAlert({ geometry: null })).join('\n')).not.toContain(
+        '**Geometry:**',
+      );
     });
   });
 

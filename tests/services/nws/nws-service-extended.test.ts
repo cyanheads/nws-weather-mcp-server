@@ -274,6 +274,19 @@ describe('NwsService extended', () => {
       await expect(result).rejects.toThrow('Verify the 3-letter WFO code');
     });
 
+    it.each([
+      ['non-array @graph', { '@graph': 'not-an-array' }],
+      ['entry missing id', { '@graph': [{ productCode: 'AFD' }] }],
+      ['entry with empty id', { '@graph': [{ id: '' }] }],
+    ])('rejects a malformed product list (%s) as SerializationError', async (_label, body) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(body));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      await expect(
+        service.getNwsService().getOfficeDiscussion('SEW', 'AFD', ctx),
+      ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
+    });
+
     it('surfaces serviceUnavailable on 500 from product list endpoint', async () => {
       mockFetch
         .mockResolvedValueOnce(jsonResponse({}, 500))
@@ -413,6 +426,33 @@ describe('NwsService extended', () => {
       expect(result.sourceCheck.status).toBe('read');
       expect(fetchedUrls()).toEqual(SERVED_ZONE_URLS);
     });
+
+    it.each([
+      ['missing properties', {}],
+      ['non-string updated', { properties: { updated: 123, periods: [] } }],
+      [
+        'malformed nested period',
+        {
+          properties: {
+            updated: '2026-05-30T00:00:00-07:00',
+            periods: [
+              zoneForecastResponse.properties.periods[0],
+              { number: '2', name: 'Tonight', detailedForecast: 'Cloudy' },
+            ],
+          },
+        },
+      ],
+    ])(
+      'rejects a malformed zone forecast payload (%s) as SerializationError',
+      async (_label, body) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(body));
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await expect(service.getNwsService().getZoneForecast('WAZ315', ctx)).rejects.toMatchObject({
+          code: JsonRpcErrorCode.SerializationError,
+        });
+      },
+    );
 
     it('throws notFound for invalid zone code (404)', async () => {
       mockFetch

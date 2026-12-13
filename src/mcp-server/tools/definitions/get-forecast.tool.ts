@@ -140,7 +140,13 @@ export const getForecastTool = tool('nws_get_forecast', {
       .boolean()
       .default(false)
       .describe(
-        "Include each period's peak wind gust (windGustKmh) from the NWS grid's windGust layer; NWS forecast periods carry no gust field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts and include_gusts together. Unavailable gusts are explained in notice while the forecast remains available.",
+        "Include each period's peak wind gust (windGustKmh) from the NWS grid's windGust layer; NWS forecast periods carry no gust field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts, include_gusts, and include_sky_cover together. Unavailable gusts are explained in notice while the forecast remains available.",
+      ),
+    include_sky_cover: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Include each period's duration-weighted mean sky cover percent (skyCoverPct) from the NWS grid's skyCover layer; NWS forecast periods carry no numeric sky cover field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts, include_gusts, and include_sky_cover together. Unavailable sky cover is explained in notice while the forecast remains available.",
       ),
     latitude: z.number().min(-90).max(90).describe('Latitude in decimal degrees (e.g., 47.6062).'),
     longitude: z
@@ -275,6 +281,13 @@ export const getForecastTool = tool('nws_get_forecast', {
               .number()
               .nullable()
               .describe('Probability of precipitation in percent (0-100)'),
+            skyCoverPct: z
+              .number()
+              .nullable()
+              .optional()
+              .describe(
+                "Duration-weighted mean sky cover in whole percent across overlapping non-null NWS grid skyCover intervals, so a 12-hour period's value is its duration-weighted mean across those intervals, not the sky cover at every hour. Null when no overlapping interval has a value; absent unless include_sky_cover is true and the grid's skyCover layer was usable (notice names why not)",
+              ),
             dewpointC: z.number().nullable().describe('Dewpoint in Celsius (hourly only)'),
             relativeHumidityPct: z
               .number()
@@ -322,7 +335,7 @@ export const getForecastTool = tool('nws_get_forecast', {
       .string()
       .optional()
       .describe(
-        'Guidance when the requested limit exceeded the page cap, forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, requested amount data or layers are unavailable, or requested wind gusts are unavailable.',
+        'Guidance when the requested limit exceeded the page cap, forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, requested amount data or layers are unavailable, requested wind gusts are unavailable, or requested sky cover is unavailable.',
       ),
   },
 
@@ -345,9 +358,13 @@ export const getForecastTool = tool('nws_get_forecast', {
     const mode = hourly ? 'hourly' : '7-day';
 
     const service = getNwsService();
-    const layers = { amounts: input.include_amounts, gusts: input.include_gusts };
+    const layers = {
+      amounts: input.include_amounts,
+      gusts: input.include_gusts,
+      skyCover: input.include_sky_cover,
+    };
     const result =
-      layers.amounts || layers.gusts
+      layers.amounts || layers.gusts || layers.skyCover
         ? await service.getForecast(input.latitude, input.longitude, hourly, ctx, layers)
         : await service.getForecast(input.latitude, input.longitude, hourly, ctx);
 
@@ -404,6 +421,7 @@ export const getForecastTool = tool('nws_get_forecast', {
       pagingNotice,
       result.amountsNotice,
       result.gustsNotice,
+      result.skyCoverNotice,
     );
     if (notice) ctx.enrich.notice(notice);
 
@@ -429,6 +447,7 @@ export const getForecastTool = tool('nws_get_forecast', {
         shortForecast: p.shortForecast,
         detailedForecast: p.detailedForecast,
         precipChancePct: p.probabilityOfPrecipitation.value,
+        ...(p.skyCoverPct !== undefined ? { skyCoverPct: p.skyCoverPct } : {}),
         dewpointC: p.dewpoint.value != null ? Math.round(p.dewpoint.value * 10) / 10 : null,
         relativeHumidityPct:
           p.relativeHumidity.value != null ? Math.round(p.relativeHumidity.value * 10) / 10 : null,
@@ -464,6 +483,7 @@ export const getForecastTool = tool('nws_get_forecast', {
 
     for (const p of result.periods) {
       const precip = p.precipChancePct != null ? ` | **Precip:** ${p.precipChancePct}%` : '';
+      const skyCover = p.skyCoverPct != null ? ` | **Sky Cover:** ${p.skyCoverPct}%` : '';
       const humidity =
         p.relativeHumidityPct != null ? ` | **Humidity:** ${p.relativeHumidityPct}%` : '';
       const dew =
@@ -478,7 +498,7 @@ export const getForecastTool = tool('nws_get_forecast', {
           ? `${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)} (${fToC(p.temperature)}°C)`
           : `${cToF(p.temperature)}°F (${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)})`;
       lines.push(
-        `**${tempDual}** | **Wind:** ${escapeMarkdownInline(p.windSpeed)} ${escapeMarkdownInline(p.windDirection)}${gust}${precip}${humidity}${dew}`,
+        `**${tempDual}** | **Wind:** ${escapeMarkdownInline(p.windSpeed)} ${escapeMarkdownInline(p.windDirection)}${gust}${precip}${skyCover}${humidity}${dew}`,
       );
       if (p.detailedForecast) {
         lines.push(escapeMarkdownInline(p.detailedForecast));

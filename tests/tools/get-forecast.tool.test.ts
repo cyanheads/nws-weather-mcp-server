@@ -21,6 +21,9 @@ import {
   rainierHourlyForecastResponse,
   rainierPointsResponse,
   seattleInsideCityPointsResponse,
+  seattleSkyCoverDailyResponse,
+  seattleSkyCoverGridResponse,
+  seattleSkyCoverHourlyResponse,
 } from '../fixtures/nws-responses.js';
 import { recordCounters } from '../helpers/counter-recorder.js';
 
@@ -128,6 +131,7 @@ describe('opt-in native amounts', () => {
     expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), {
       amounts: true,
       gusts: false,
+      skyCover: false,
     });
   });
 });
@@ -145,6 +149,7 @@ describe('opt-in wind gusts', () => {
     expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), {
       amounts: false,
       gusts: true,
+      skyCover: false,
     });
   });
 
@@ -196,6 +201,77 @@ describe('opt-in wind gusts', () => {
     expect(gusts.description).toMatch(/one grid request/i);
     const period = getForecastTool.output.shape.periods.element.shape;
     expect(period.windGustKmh.description).toMatch(/highest/i);
+  });
+});
+
+describe('opt-in sky cover', () => {
+  beforeEach(() => mockGetForecast.mockReset());
+
+  it('asks the service for the skyCover layer alone when only include_sky_cover is set', async () => {
+    mockGetForecast.mockResolvedValueOnce(forecastResult);
+    await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_sky_cover: true,
+    });
+    expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), {
+      amounts: false,
+      gusts: false,
+      skyCover: true,
+    });
+  });
+
+  it('passes a period sky cover and a null sky cover through to both surfaces in exact order', async () => {
+    const [today] = forecastResult.forecast.periods;
+    mockGetForecast.mockResolvedValueOnce({
+      ...forecastResult,
+      forecast: {
+        ...forecastResult.forecast,
+        periods: [
+          { ...today!, skyCoverPct: 65 },
+          { ...today!, number: 2, name: 'Tonight', skyCoverPct: null },
+        ],
+      },
+    });
+    const result = await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_sky_cover: true,
+    });
+    const periods = (result.structuredContent as { periods: { skyCoverPct?: number | null }[] })
+      .periods;
+    expect(periods.map((p) => p.skyCoverPct)).toEqual([65, null]);
+    const text = contentText(result);
+    expect(text).toContain(
+      '**Wind:** 10 mph NW | **Precip:** 10% | **Sky Cover:** 65% | **Humidity:** 55% | **Dewpoint:** 47°F (8.5°C)',
+    );
+    expect(text.match(/\*\*Sky Cover:\*\*/g)).toHaveLength(1);
+  });
+
+  it('renders a 0% sky cover on both surfaces, apart from a null one', async () => {
+    const [today] = forecastResult.forecast.periods;
+    mockGetForecast.mockResolvedValueOnce({
+      ...forecastResult,
+      forecast: { ...forecastResult.forecast, periods: [{ ...today!, skyCoverPct: 0 }] },
+    });
+    const result = await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_sky_cover: true,
+    });
+    const periods = (result.structuredContent as { periods: { skyCoverPct?: number | null }[] })
+      .periods;
+    expect(periods.map((p) => p.skyCoverPct)).toEqual([0]);
+    expect(contentText(result)).toContain('**Precip:** 10% | **Sky Cover:** 0% | **Humidity:**');
+  });
+
+  it('describes include_sky_cover and skyCoverPct as a per-call duration-weighted mean', () => {
+    const sky = getForecastTool.input.shape.include_sky_cover;
+    expect(sky.parse(undefined)).toBe(false);
+    expect(sky.description).toMatch(/one grid request/i);
+    const period = getForecastTool.output.shape.periods.element.shape;
+    expect(period.skyCoverPct.description).toMatch(/duration-weighted mean/i);
+    expect(getForecastTool.enrichment?.notice.description).toMatch(/sky cover/i);
   });
 });
 
@@ -1618,10 +1694,15 @@ describe('nws_get_forecast over the real NWS service', () => {
     );
   });
 
-  /** The forecast fields issues #87 and #89 add, read off a success result. */
+  /** The forecast fields issues #87, #89, and #96 add, read off a success result. */
   type PlacedForecast = {
     location: Record<string, unknown>;
-    periods: { name: string; startTime: string; windGustKmh?: number | null }[];
+    periods: {
+      name: string;
+      startTime: string;
+      windGustKmh?: number | null;
+      skyCoverPct?: number | null;
+    }[];
     nextCursor?: string;
     notice?: string;
     precipitationAmounts?: unknown[];
@@ -2098,6 +2179,180 @@ describe('nws_get_forecast over the real NWS service', () => {
       const text = contentText(run);
       expect(text).toContain('first 48 of 156 forecast periods');
       expect(text).toContain('no windGust layer');
+    });
+  });
+
+  describe('per-period sky cover from the forecast grid (issue #96)', () => {
+    function routeSeattleSky(grid: unknown = seattleSkyCoverGridResponse) {
+      http.route(
+        {
+          match: POINTS_URL,
+          respond: () =>
+            geoJson({
+              properties: { ...pointsResponse.properties, forecastGridData: SEATTLE_GRID_URL },
+            }),
+        },
+        { match: DAILY_URL, respond: () => geoJson(seattleSkyCoverDailyResponse) },
+        { match: HOURLY_URL, respond: () => geoJson(seattleSkyCoverHourlyResponse) },
+        { match: SEATTLE_GRID_URL, respond: () => geoJson(grid) },
+      );
+    }
+
+    it('gives each 12-hour period the duration-weighted mean sky cover from captured SEW/125,68 data on both surfaces', async () => {
+      vi.setSystemTime(new Date('2026-12-13T19:00:00Z'));
+      routeSeattleSky();
+
+      const { data, text } = await callPlaced({ include_sky_cover: true });
+
+      expect(data.periods.map((p) => [p.name, p.skyCoverPct])).toEqual([
+        ['Monday', 94],
+        ['Tuesday', 31],
+      ]);
+      expect(text).toContain('**Wind:** 14 mph S | **Precip:** 100% | **Sky Cover:** 94%');
+      expect(text).toContain('**Wind:** 2 to 7 mph SSW | **Precip:** 10% | **Sky Cover:** 31%');
+      expect(data.notice).toBeUndefined();
+      expect(allUrls()).toEqual([POINTS_URL, DAILY_URL, SEATTLE_GRID_URL]);
+    });
+
+    it('gives each hourly period its sky cover percent before humidity and dewpoint', async () => {
+      vi.setSystemTime(new Date('2026-12-13T19:35:00Z'));
+      routeSeattleSky();
+
+      const { data, text } = await callPlaced({ hourly: true, include_sky_cover: true });
+
+      expect(data.periods.map((p) => p.skyCoverPct)).toEqual([90, 88, 89]);
+      expect(text).toContain(
+        '**Wind:** 6 mph S | **Precip:** 56% | **Sky Cover:** 90% | **Humidity:** 94% | **Dewpoint:** 45°F (7.2°C)',
+      );
+      expect(allUrls()).toEqual([POINTS_URL, HOURLY_URL, SEATTLE_GRID_URL]);
+    });
+
+    it('preserves 0% sky cover and omits **Sky Cover:** when no non-null interval overlaps', async () => {
+      vi.setSystemTime(new Date('2026-12-13T19:00:00Z'));
+      routeSeattleSky({
+        properties: {
+          skyCover: {
+            uom: 'wmoUnit:percent',
+            values: [
+              // 0% across Monday (14Z–02Z)
+              { validTime: '2026-12-14T14:00:00+00:00/PT12H', value: 0 },
+              // Null over Tuesday (14Z–02Z)
+              { validTime: '2026-12-15T14:00:00+00:00/PT12H', value: null },
+            ],
+          },
+        },
+      });
+
+      const { data, text } = await callPlaced({ include_sky_cover: true });
+
+      expect(data.periods.map((p) => [p.name, p.skyCoverPct])).toEqual([
+        ['Monday', 0],
+        ['Tuesday', null],
+      ]);
+      expect(text).toContain('**Precip:** 100% | **Sky Cover:** 0%');
+      expect(text.match(/\*\*Sky Cover:\*\*/g)).toHaveLength(1);
+      expect(data.notice).toBeUndefined();
+    });
+
+    it('omits skyCoverPct and makes no grid request when include_sky_cover is omitted', async () => {
+      vi.setSystemTime(new Date('2026-12-13T19:00:00Z'));
+      routeSeattleSky();
+
+      const { data, text } = await callPlaced({});
+
+      expect(data.periods.map((p) => p.name)).toEqual(['Monday', 'Tuesday']);
+      for (const period of data.periods) expect(period).not.toHaveProperty('skyCoverPct');
+      expect(text).not.toContain('**Sky Cover:**');
+      expect(allUrls()).toEqual([POINTS_URL, DAILY_URL]);
+    });
+
+    it('keeps include_sky_cover per call on cursor pages and attaches by period time', async () => {
+      const firstStartMs = Date.parse(seattleHourlyResponse.properties.periods[0]!.startTime);
+      const gridStartMs = firstStartMs - 6 * 3_600_000;
+      http.route(
+        {
+          match: POINTS_URL,
+          respond: () =>
+            geoJson({
+              properties: { ...pointsResponse.properties, forecastGridData: SEATTLE_GRID_URL },
+            }),
+        },
+        { match: HOURLY_URL, respond: () => geoJson(seattleHourlyResponse) },
+        {
+          match: SEATTLE_GRID_URL,
+          respond: () =>
+            geoJson({
+              properties: {
+                skyCover: {
+                  uom: 'wmoUnit:percent',
+                  values: Array.from({ length: 170 }, (_, hour) => ({
+                    validTime: `${new Date(gridStartMs + hour * 3_600_000).toISOString().replace('.000Z', '+00:00')}/PT1H`,
+                    value: hour % 101,
+                  })),
+                },
+              },
+            }),
+        },
+      );
+
+      const first = await callPlaced({ hourly: true, include_sky_cover: true });
+      const second = await callPlaced({ cursor: first.data.nextCursor, include_sky_cover: true });
+      const withoutFlag = await callPlaced({ cursor: first.data.nextCursor });
+
+      expect(first.data.periods.map((p) => p.skyCoverPct)).toEqual(
+        Array.from({ length: 48 }, (_, k) => (k + 6) % 101),
+      );
+      expect(second.data.periods.map((p) => p.skyCoverPct)).toEqual(
+        Array.from({ length: 48 }, (_, k) => (48 + k + 6) % 101),
+      );
+      expect(withoutFlag.data.periods).toHaveLength(48);
+      for (const period of withoutFlag.data.periods)
+        expect(period).not.toHaveProperty('skyCoverPct');
+      expect(allUrls()).toEqual([
+        POINTS_URL,
+        HOURLY_URL,
+        SEATTLE_GRID_URL,
+        HOURLY_URL,
+        SEATTLE_GRID_URL,
+        HOURLY_URL,
+      ]);
+    });
+
+    it('surfaces sky cover unavailability on both surfaces alongside paging, amounts, and gusts', async () => {
+      http.route(
+        {
+          match: POINTS_URL,
+          respond: () =>
+            geoJson({
+              properties: { ...pointsResponse.properties, forecastGridData: SEATTLE_GRID_URL },
+            }),
+        },
+        { match: HOURLY_URL, respond: () => geoJson(seattleHourlyResponse) },
+        { match: SEATTLE_GRID_URL, respond: () => geoJson({ properties: {} }) },
+      );
+
+      const run = await runToolContract(tool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+        hourly: true,
+        include_amounts: true,
+        include_gusts: true,
+        include_sky_cover: true,
+      });
+      const data = run.structuredContent as unknown as PlacedForecast;
+
+      expect(data.notice).toContain('first 48 of 156 forecast periods');
+      expect(data.notice).toContain('quantitativePrecipitation, snowfallAmount, iceAccumulation');
+      expect(data.notice).toContain('no windGust layer');
+      expect(data.notice).toContain('no skyCover layer');
+      expect(data.periods).toHaveLength(48);
+      for (const period of data.periods) {
+        expect(period).not.toHaveProperty('windGustKmh');
+        expect(period).not.toHaveProperty('skyCoverPct');
+      }
+      const text = contentText(run);
+      expect(text).toContain('first 48 of 156 forecast periods');
+      expect(text).toContain('no skyCover layer');
     });
   });
 });

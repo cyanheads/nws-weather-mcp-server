@@ -3,6 +3,8 @@
  * @module services/nws/types
  */
 
+import type { AlertGeometry } from './interior-point.js';
+
 /** NWS quantity value — many observation fields use this shape. */
 export interface NwsValue {
   readonly unitCode: string;
@@ -73,6 +75,12 @@ export interface ForecastPeriod {
   readonly probabilityOfPrecipitation: NwsValue;
   readonly relativeHumidity: NwsValue;
   readonly shortForecast: string;
+  /**
+   * Whole percent, the duration-weighted mean of overlapping non-null grid skyCover
+   * intervals; null when none has a value. Present only when the call asked for sky
+   * cover and the grid's skyCover layer was usable.
+   */
+  readonly skyCoverPct?: number | null;
   readonly startTime: string;
   readonly temperature: number;
   readonly temperatureUnit: string;
@@ -156,6 +164,11 @@ export interface Alert {
   readonly ends: string | null;
   readonly event: string;
   readonly expires: string | null;
+  /**
+   * GeoJSON Polygon or MultiPolygon footprint for storm-based warnings; null for
+   * zone-based alerts or when NWS omits or sends a non-polygon/malformed geometry.
+   */
+  readonly geometry: AlertGeometry | null;
   /** Null when NWS sends none of the hazard keys. */
   readonly hazard: AlertHazard | null;
   readonly headline: string | null;
@@ -243,7 +256,8 @@ export interface CloudLayer {
 
 /** Observation station from /points/{lat},{lon}/stations. */
 export interface Station {
-  readonly coordinates: readonly [longitude: number, latitude: number];
+  /** `[longitude, latitude]`, or null when NWS omits geometry or sends non-numeric coordinates. */
+  readonly coordinates: readonly [longitude: number, latitude: number] | null;
   readonly county: string;
   readonly elevation: NwsValue;
   readonly forecastZone: string;

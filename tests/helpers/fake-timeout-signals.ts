@@ -7,15 +7,15 @@ import { vi } from 'vitest';
 
 /**
  * Makes every `AbortSignal.timeout(ms)` return a signal that aborts with a `TimeoutError`
- * once `ms` passes on the clock, so `vi.useFakeTimers()` drives every attempt and deadline.
- * `vi.restoreAllMocks()` undoes it.
+ * once `ms` (or `mapDelay(ms)` when supplied) passes on the clock, so `vi.useFakeTimers()`
+ * drives every attempt and deadline. `vi.restoreAllMocks()` undoes it.
  */
-export function fakeTimeoutSignals(): void {
+export function fakeTimeoutSignals(mapDelay?: (ms: number) => number): void {
   vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
     const controller = new AbortController();
     setTimeout(
       () => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')),
-      ms,
+      mapDelay ? mapDelay(ms) : ms,
     );
     return controller.signal;
   });

@@ -588,6 +588,46 @@ describe('nws_find_stations', () => {
       const text = (blocks[0] as { type: 'text'; text: string }).text;
       expect(text).toContain('No stations found');
     });
+
+    it('renders null distanceKm and bearing as em-dash on both surfaces (issue #90)', async () => {
+      mockFindStations.mockResolvedValueOnce({
+        stations: [
+          ...stationsResult.stations,
+          {
+            stationId: 'KNOG',
+            name: 'No Geometry Station',
+            distance: null,
+            bearing: null,
+            elevation: { value: null, unitCode: '' },
+            timeZone: 'America/Los_Angeles',
+            county: 'WAC033',
+            forecastZone: 'WAZ558',
+          },
+        ],
+      });
+
+      const result = await runToolContract(findStationsTool, {
+        latitude: 47.6,
+        longitude: -122.3,
+      });
+      const text = result.content
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n');
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        stations: [
+          { stationId: 'KSEA', distanceKm: 12.3, bearing: 'S' },
+          { stationId: 'KBFI', distanceKm: 5.1, bearing: 'SE' },
+          { stationId: 'KNOG', distanceKm: null, bearing: null, elevationM: null },
+        ],
+      });
+      expect(text).toContain('| KSEA | Seattle-Tacoma International Airport | 12.3 km | S |');
+      expect(text).toContain(
+        '| KNOG | No Geometry Station | — | — | — | America/Los_Angeles | WAC033 | WAZ558 |',
+      );
+      expect(text).not.toContain('null km');
+    });
   });
 });
 

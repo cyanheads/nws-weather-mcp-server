@@ -914,4 +914,246 @@ describe('nws_get_observations', () => {
       expect(text).toContain('Not available');
     });
   });
+
+  describe('K-prefixed ICAO hint through real NwsService (issue #94)', () => {
+    const API = 'https://api.weather.gov';
+    const KSEA_HINT =
+      'Retry with station_id "KSEA", or use nws_find_stations to discover valid station IDs near a coordinate.';
+    const DEFAULT_HINT = getObservationsTool.errors?.find(
+      (e) => e.reason === 'station_not_found',
+    )?.recovery;
+
+    async function wireRealService() {
+      const real = await vi.importActual<typeof import('@/services/nws/nws-service.js')>(
+        '@/services/nws/nws-service.js',
+      );
+      real.initNwsService();
+      mockGetObservation.mockImplementationOnce((params, ctx) =>
+        real.getNwsService().getObservation(params, ctx),
+      );
+    }
+
+    it.each(['SEA', 'sea', ' sea '])(
+      'surfaces KSEA suggestion and recovery hint on both surfaces for station_id %j',
+      async (stationId) => {
+        await wireRealService();
+        const http = createFetchMock([
+          { match: `${API}/stations/SEA`, respond: () => Response.json({}, { status: 404 }) },
+          {
+            match: `${API}/stations/SEA/observations/latest`,
+            respond: () => Response.json({}, { status: 404 }),
+          },
+          { match: `${API}/stations/KSEA`, respond: () => Response.json(stationInfoResponse) },
+        ]);
+        http.install();
+
+        try {
+          const result = await runToolContract(getObservationsTool, { station_id: stationId });
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.NotFound,
+              message:
+                "Station 'SEA' not found. Did you mean KSEA (Seattle, Seattle-Tacoma International Airport)?",
+              data: {
+                stationId: 'SEA',
+                reason: 'station_not_found',
+                recovery: { hint: KSEA_HINT },
+              },
+            },
+          });
+          const text = linesOf(result).join('\n');
+          expect(text).toContain(
+            "Station 'SEA' not found. Did you mean KSEA (Seattle, Seattle-Tacoma International Airport)?",
+          );
+          expect(text).toContain(`Recovery: ${KSEA_HINT}`);
+        } finally {
+          http.restore();
+        }
+      },
+    );
+
+    it('keeps default contract recovery on both surfaces when K{id} does not exist (ANC -> KANC)', async () => {
+      await wireRealService();
+      const http = createFetchMock([
+        { match: `${API}/stations/ANC`, respond: () => Response.json({}, { status: 404 }) },
+        {
+          match: `${API}/stations/ANC/observations/latest`,
+          respond: () => Response.json({}, { status: 404 }),
+        },
+        { match: `${API}/stations/KANC`, respond: () => Response.json({}, { status: 404 }) },
+      ]);
+      http.install();
+
+      try {
+        const result = await runToolContract(getObservationsTool, { station_id: 'ANC' });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.NotFound,
+            message: "Station 'ANC' not found.",
+            data: {
+              stationId: 'ANC',
+              reason: 'station_not_found',
+              recovery: { hint: DEFAULT_HINT },
+            },
+          },
+        });
+        const text = linesOf(result).join('\n');
+        expect(text).toContain("Station 'ANC' not found.");
+        expect(text).toContain(`Recovery: ${DEFAULT_HINT}`);
+        expect(text).not.toContain('Did you mean');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it('omits empty parentheses when K{id} properties.name is blank', async () => {
+      await wireRealService();
+      const http = createFetchMock([
+        { match: `${API}/stations/SEA`, respond: () => Response.json({}, { status: 404 }) },
+        {
+          match: `${API}/stations/SEA/observations/latest`,
+          respond: () => Response.json({}, { status: 404 }),
+        },
+        {
+          match: `${API}/stations/KSEA`,
+          respond: () => Response.json({ properties: { stationIdentifier: 'KSEA', name: '  ' } }),
+        },
+      ]);
+      http.install();
+
+      try {
+        const result = await runToolContract(getObservationsTool, { station_id: 'SEA' });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.NotFound,
+            message: "Station 'SEA' not found. Did you mean KSEA?",
+            data: { reason: 'station_not_found', recovery: { hint: KSEA_HINT } },
+          },
+        });
+        const text = linesOf(result).join('\n');
+        expect(text).toContain("Station 'SEA' not found. Did you mean KSEA?");
+        expect(text).not.toContain('()');
+      } finally {
+        http.restore();
+      }
+    });
+
+    it.each(['KZZQ', '123', 'S43'])(
+      'never probes K{id} for non-3-letter station_id %j',
+      async (stationId) => {
+        await wireRealService();
+        const http = createFetchMock([
+          {
+            match: `${API}/stations/${stationId}`,
+            respond: () => Response.json({}, { status: 404 }),
+          },
+          {
+            match: `${API}/stations/${stationId}/observations/latest`,
+            respond: () => Response.json({}, { status: 404 }),
+          },
+        ]);
+        http.install();
+
+        try {
+          const result = await runToolContract(getObservationsTool, { station_id: stationId });
+          expect(result.isError).toBe(true);
+          expect(result.structuredContent).toMatchObject({
+            error: {
+              code: JsonRpcErrorCode.NotFound,
+              data: { reason: 'station_not_found', recovery: { hint: DEFAULT_HINT } },
+            },
+          });
+          expect(http.calls).toHaveLength(2);
+        } finally {
+          http.restore();
+        }
+      },
+    );
+
+    it('skips K{id} probe on primary 5xx and degrades on transient probe 5xx', async () => {
+      await wireRealService();
+      const primaryFail = createFetchMock([
+        { match: `${API}/stations/SEA`, respond: () => Response.json({}, { status: 503 }) },
+        {
+          match: `${API}/stations/SEA/observations/latest`,
+          respond: () => Response.json(observationResponse),
+        },
+      ]);
+      primaryFail.install();
+      try {
+        const result = await runToolContract(getObservationsTool, { station_id: 'SEA' });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.ServiceUnavailable },
+        });
+        expect(primaryFail.calls.some((c) => c.request.url.endsWith('/stations/KSEA'))).toBe(false);
+      } finally {
+        primaryFail.restore();
+      }
+
+      await wireRealService();
+      const probeFail = createFetchMock([
+        { match: `${API}/stations/SEA`, respond: () => Response.json({}, { status: 404 }) },
+        {
+          match: `${API}/stations/SEA/observations/latest`,
+          respond: () => Response.json({}, { status: 404 }),
+        },
+        { match: `${API}/stations/KSEA`, respond: () => Response.json({}, { status: 500 }) },
+      ]);
+      probeFail.install();
+      try {
+        const result = await runToolContract(getObservationsTool, { station_id: 'SEA' });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.NotFound,
+            message: "Station 'SEA' not found.",
+            data: { reason: 'station_not_found', recovery: { hint: DEFAULT_HINT } },
+          },
+        });
+      } finally {
+        probeFail.restore();
+      }
+    });
+
+    it('propagates RequestCancelled when caller aborts during K{id} probe', async () => {
+      await wireRealService();
+      const controller = new AbortController();
+      const http = createFetchMock([
+        { match: `${API}/stations/SEA`, respond: () => Response.json({}, { status: 404 }) },
+        {
+          match: `${API}/stations/SEA/observations/latest`,
+          respond: () => Response.json({}, { status: 404 }),
+        },
+        {
+          match: `${API}/stations/KSEA`,
+          respond: (request: Request) =>
+            new Promise<Response>((_resolve, reject) => {
+              request.signal.addEventListener('abort', () => {
+                reject(request.signal.reason ?? new DOMException('Aborted', 'AbortError'));
+              });
+              controller.abort(new DOMException('Caller disconnected', 'AbortError'));
+            }),
+        },
+      ]);
+      http.install();
+
+      try {
+        const result = await runToolContract(
+          getObservationsTool,
+          { station_id: 'SEA' },
+          { context: { signal: controller.signal } },
+        );
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.RequestCancelled },
+        });
+      } finally {
+        http.restore();
+      }
+    });
+  });
 });

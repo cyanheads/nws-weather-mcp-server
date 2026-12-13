@@ -376,7 +376,7 @@ describe('forecast amounts through the real service and tool', () => {
 
   it.each(
     (['optional', 'mandatory', 'caller'] as const).flatMap((termination) =>
-      (['amounts', 'gusts'] as const).map((layer) => [termination, layer] as const),
+      (['amounts', 'gusts', 'skyCover'] as const).map((layer) => [termination, layer] as const),
     ),
   )(
     'bounds the complete opted-in operation and distinguishes %s termination (%s)',
@@ -442,7 +442,9 @@ describe('forecast amounts through the real service and tool', () => {
             forecast: { periods: expect.any(Array) },
             ...(layer === 'amounts'
               ? { amountsNotice: expect.stringContaining('amounts unavailable') }
-              : { gustsNotice: expect.stringContaining('Wind gusts unavailable from NWS') }),
+              : layer === 'gusts'
+                ? { gustsNotice: expect.stringContaining('Wind gusts unavailable from NWS') }
+                : { skyCoverNotice: expect.stringContaining('Sky cover unavailable from NWS') }),
           },
         });
       } else
@@ -452,6 +454,9 @@ describe('forecast amounts through the real service and tool', () => {
               termination === 'caller'
                 ? JsonRpcErrorCode.RequestCancelled
                 : JsonRpcErrorCode.Timeout,
+            ...(termination === 'mandatory'
+              ? { data: { timeoutMs: 55_000, url: pointsResponse.properties.forecast } }
+              : {}),
           },
         });
     },
@@ -704,4 +709,301 @@ describe('forecast wind gusts through the real service and tool', () => {
     ).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
     expect(gridFetch).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('forecast sky cover through the real service and tool', () => {
+  let service: typeof import('@/services/nws/nws-service.js');
+  let tool: typeof import('@/mcp-server/tools/definitions/get-forecast.tool.js')['getForecastTool'];
+  let gridFetch: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+  let fetchFake: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
+
+  /**
+   * Gusts and skyCover over `forecastResponse`'s Today (13:00Z–01:00Z) and Tonight (01:00Z–13:00Z):
+   * - Today: 12Z/PT2H (1h in-period @ 20%), 14Z/PT10H (10h @ 50%), 00Z/PT6H (1h @ 80%)
+   *   → (1*20 + 10*50 + 1*80) / 12 = 600 / 12 = 50%
+   * - Tonight: 00Z/PT6H (5h in-period @ 80%), 06Z/P1DT6H (7h @ null)
+   *   → weighted by covered non-null overlap only = 80%
+   */
+  const windGust = {
+    uom: 'wmoUnit:km_h-1',
+    values: [
+      { validTime: '2026-04-03T12:00:00+00:00/PT2H', value: 30.1 },
+      { validTime: '2026-04-03T14:00:00+00:00/PT10H', value: 25 },
+      { validTime: '2026-04-04T00:00:00+00:00/PT6H', value: 18.5 },
+      { validTime: '2026-04-04T06:00:00+00:00/P1DT6H', value: null },
+    ],
+  };
+  const skyCover = {
+    uom: 'wmoUnit:percent',
+    values: [
+      { validTime: '2026-04-03T12:00:00+00:00/PT2H', value: 20 },
+      { validTime: '2026-04-03T14:00:00+00:00/PT10H', value: 50 },
+      { validTime: '2026-04-04T00:00:00+00:00/PT6H', value: 80 },
+      { validTime: '2026-04-04T06:00:00+00:00/P1DT6H', value: null },
+    ],
+  };
+  const allLayersGrid = { properties: { ...grid.properties, windGust, skyCover } };
+
+  async function runAllThree() {
+    const result = await runToolContract(tool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_amounts: true,
+      include_gusts: true,
+      include_sky_cover: true,
+    });
+    expect(result.isError).toBeFalsy();
+    return {
+      data: result.structuredContent as {
+        notice?: string;
+        periods: Record<string, unknown>[];
+        precipitationAmounts?: unknown[];
+      },
+      text: result.content.map((b) => ('text' in b ? b.text : '')).join('\n'),
+    };
+  }
+
+  beforeEach(async () => {
+    vi.resetModules();
+    service = await import('@/services/nws/nws-service.js');
+    service.initNwsService();
+    tool = (await import('@/mcp-server/tools/definitions/get-forecast.tool.js')).getForecastTool;
+    gridFetch = vi.fn(async () => json(allLayersGrid));
+    fetchFake = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/points/'))
+        return json({ properties: { ...pointsResponse.properties, forecastGridData: gridUrl } });
+      if (url === gridUrl) return gridFetch(url, init);
+      if (
+        url === pointsResponse.properties.forecast ||
+        url === pointsResponse.properties.forecastHourly
+      )
+        return json(forecastResponse);
+      throw new Error(`Unexpected route: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchFake);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('serves amounts, gusts, and sky cover from one grid response on both surfaces', async () => {
+    const { data, text } = await runAllThree();
+    expect(data.periods.map((p) => p.windGustKmh)).toEqual([30, 19]);
+    expect(data.periods.map((p) => p.skyCoverPct)).toEqual([50, 80]);
+    expect(data.precipitationAmounts).toHaveLength(3);
+    expect(data.notice ?? '').not.toMatch(/amounts|gusts|sky cover/i);
+    expect(text).toContain('**Precip:** 10% | **Sky Cover:** 50% | **Humidity:** 55%');
+    expect(text).toContain('**Precip:** 5% | **Sky Cover:** 80% | **Humidity:** 70%');
+    expect(gridFetch).toHaveBeenCalledTimes(1);
+    expect(fetchFake).toHaveBeenCalledTimes(3);
+  });
+
+  it('populates both windGustKmh and skyCoverPct from one grid request without amounts', async () => {
+    const result = await runToolContract(tool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_gusts: true,
+      include_sky_cover: true,
+    });
+    expect(result.isError).toBeFalsy();
+    const data = result.structuredContent as {
+      periods: Record<string, unknown>[];
+      precipitationAmounts?: unknown[];
+    };
+    expect(data.periods.map((p) => p.windGustKmh)).toEqual([30, 19]);
+    expect(data.periods.map((p) => p.skyCoverPct)).toEqual([50, 80]);
+    expect(data).not.toHaveProperty('precipitationAmounts');
+    expect(gridFetch).toHaveBeenCalledTimes(1);
+    expect(fetchFake).toHaveBeenCalledTimes(3);
+  });
+
+  it('names a missing forecastGridData URL for sky cover alone, with no grid request', async () => {
+    fetchFake.mockImplementation(async (url) =>
+      url.includes('/points/') ? json(pointsResponse) : json(forecastResponse),
+    );
+    const result = await runToolContract(tool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_sky_cover: true,
+    });
+    const data = result.structuredContent as {
+      notice?: string;
+      periods: { temperature: number }[];
+    };
+    expect(data.notice).toMatch(/ Sky cover unavailable: NWS supplied no forecastGridData URL\.$/);
+    expect(data.periods.map((p) => p.temperature)).toEqual([62, 45]);
+    for (const period of data.periods) expect(period).not.toHaveProperty('skyCoverPct');
+    expect(fetchFake).toHaveBeenCalledTimes(2);
+  });
+
+  it('emits all three missing-URL notices together when all grid flags are requested', async () => {
+    fetchFake.mockImplementation(async (url) =>
+      url.includes('/points/') ? json(pointsResponse) : json(forecastResponse),
+    );
+    const { data } = await runAllThree();
+    const tail =
+      ' Precipitation amounts unavailable: NWS supplied no forecastGridData URL. Wind gusts unavailable: NWS supplied no forecastGridData URL. Sky cover unavailable: NWS supplied no forecastGridData URL.';
+    expect(data.notice?.slice(-tail.length)).toBe(tail);
+    expect(data).not.toHaveProperty('precipitationAmounts');
+    for (const period of data.periods) {
+      expect(period).not.toHaveProperty('windGustKmh');
+      expect(period).not.toHaveProperty('skyCoverPct');
+    }
+    expect(fetchFake).toHaveBeenCalledTimes(2);
+  });
+
+  const skyLayerProblems: [string, unknown, string][] = [
+    ['a missing skyCover layer', grid, 'the NWS forecast grid has no skyCover layer'],
+    [
+      'a layer in km/h',
+      { ...skyCover, uom: 'wmoUnit:km_h-1' },
+      'the NWS skyCover layer is not in percent',
+    ],
+    [
+      'a layer with no unit',
+      { values: skyCover.values },
+      'the NWS skyCover layer is not in percent',
+    ],
+    [
+      'an interval in minutes',
+      {
+        ...skyCover,
+        values: [...skyCover.values, { validTime: '2026-04-03T12:00:00+00:00/PT30M', value: 40 }],
+      },
+      'the NWS skyCover layer holds an interval',
+    ],
+    [
+      'values that are not a list',
+      { uom: 'wmoUnit:percent', values: {} },
+      'the NWS skyCover layer is unreadable',
+    ],
+    [
+      'a string value',
+      {
+        uom: 'wmoUnit:percent',
+        values: [{ validTime: skyCover.values[0]!.validTime, value: '50' }],
+      },
+      'the NWS skyCover layer is unreadable',
+    ],
+  ];
+
+  it.each(skyLayerProblems)(
+    'keeps periods, amounts, and gusts and leaves skyCoverPct off every period for %s',
+    async (_label, layer, reason) => {
+      gridFetch.mockImplementation(async () =>
+        json({
+          properties: {
+            ...grid.properties,
+            windGust,
+            ...(layer === grid ? {} : { skyCover: layer }),
+          },
+        }),
+      );
+      const { data, text } = await runAllThree();
+      expect(data.periods.map((p) => p.temperature)).toEqual([62, 45]);
+      expect(data.periods.map((p) => p.windGustKmh)).toEqual([30, 19]);
+      for (const period of data.periods) expect(period).not.toHaveProperty('skyCoverPct');
+      expect(data.precipitationAmounts).toHaveLength(3);
+      expect(data.notice).toContain(`Sky cover unavailable: ${reason}`);
+      expect(data.notice).not.toMatch(/amounts|gusts/i);
+      expect(text).toContain(reason);
+      expect(text).not.toContain('**Sky Cover:**');
+      expect(gridFetch).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([400, 403, 404, 422, 503, 504, 'invalid-json'] as const)(
+    'keeps the forecast and names all three gaps when the grid fetch fails: %s',
+    async (failure) => {
+      vi.useFakeTimers();
+      gridFetch.mockImplementation(async () =>
+        failure === 'invalid-json' ? new Response('broken') : json({}, failure),
+      );
+      const pending = runAllThree();
+      await vi.runAllTimersAsync();
+      const { data } = await pending;
+      expect(data.periods.map((p) => p.temperature)).toEqual([62, 45]);
+      for (const period of data.periods) {
+        expect(period).not.toHaveProperty('windGustKmh');
+        expect(period).not.toHaveProperty('skyCoverPct');
+      }
+      expect(data).not.toHaveProperty('precipitationAmounts');
+      const tail =
+        ' Precipitation amounts unavailable from NWS; the main forecast is still available. Retry include_amounts on a later call. Wind gusts unavailable from NWS; the main forecast is still available. Retry include_gusts on a later call. Sky cover unavailable from NWS; the main forecast is still available. Retry include_sky_cover on a later call.';
+      expect(data.notice?.slice(-tail.length)).toBe(tail);
+      expect(gridFetch).toHaveBeenCalledTimes(failure === 503 || failure === 504 ? 3 : 1);
+    },
+  );
+
+  it('answers within the eight-second grid budget when the sky-cover-only grid body stalls', async () => {
+    vi.useFakeTimers();
+    fakeTimeoutSignals();
+    gridFetch.mockImplementation(
+      async (_url, init) =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              init!.signal!.addEventListener(
+                'abort',
+                () => controller.error(init!.signal!.reason),
+                { once: true },
+              );
+            },
+          }),
+        ),
+    );
+    let settled = false;
+    const pending = service
+      .getNwsService()
+      .getForecast(47.6, -122.3, false, createMockContext(), { skyCover: true })
+      .then((result) => {
+        settled = true;
+        return result;
+      });
+    await vi.advanceTimersByTimeAsync(7999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    const result = await pending;
+    expect(result.forecast.periods.map((p) => p.temperature)).toEqual([62, 45]);
+    for (const period of result.forecast.periods) expect(period).not.toHaveProperty('skyCoverPct');
+    expect(result.skyCoverNotice).toBe(
+      'Sky cover unavailable from NWS; the main forecast is still available. Retry include_sky_cover on a later call.',
+    );
+    expect(gridFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid include_sky_cover input before any request', async () => {
+    const args: { latitude: number; longitude: number } & Record<string, unknown> = {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_sky_cover: {},
+    };
+    const result = await runToolContract(tool, args);
+    expect(result.isError).toBe(true);
+    expect(fetchFake).not.toHaveBeenCalled();
+  });
+
+  it.each(['caller', 'programmer'])(
+    'propagates %s failures on a sky-cover-only grid read instead of degrading',
+    async (failure) => {
+      const controller = new AbortController();
+      gridFetch.mockImplementation(async () => {
+        if (failure === 'caller') {
+          controller.abort();
+          throw controller.signal.reason;
+        }
+        throw new Error('programmer failure');
+      });
+      const pending = service
+        .getNwsService()
+        .getForecast(47.6, -122.3, false, createMockContext({ signal: controller.signal }), {
+          skyCover: true,
+        });
+      if (failure === 'programmer') await expect(pending).rejects.toThrow('programmer failure');
+      else await expect(pending).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      expect(gridFetch).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -18,13 +18,19 @@ import {
   CURRENT_ALERT_ID,
   capParametersAlertsResponse,
   currentAlertFeature,
+  FLOOD_WARNING_POLYGON_ALERT_ID,
+  floodWarningPolygonAlertFeature,
   invalidAlertProblem,
   KEEPALIVE_ALERT_ID,
   keepaliveAlertFeature,
+  MULTI_POLYGON_ALERT_ID,
+  multiPolygonAlertFeature,
   RED_FLAG_ALERT_ID,
   redFlagAlertFeature,
   SUPERSEDED_ALERT_ID,
   supersededAlertFeature,
+  THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID,
+  thunderstormWatchNullGeometryAlertFeature,
 } from '../fixtures/nws-responses.js';
 
 const API = 'https://api.weather.gov';
@@ -333,5 +339,97 @@ describe('nws_get_alert', () => {
     expect(alertShape.id.description).toContain('nws_get_alert');
     expect(alertShape.references.description).toContain('nws_get_alert');
     expect(alertShape.references.element.shape.identifier.description).toContain('nws_get_alert');
+  });
+
+  it('returns identical polygon geometry on structuredContent and content[] across nws_get_alert and nws_search_alerts (active + windowed) (issue #95)', async () => {
+    const polygonJson = JSON.stringify(floodWarningPolygonAlertFeature.geometry);
+    const multiPolygonJson = JSON.stringify(multiPolygonAlertFeature.geometry);
+    http.route(
+      route(`${API}/alerts/${FLOOD_WARNING_POLYGON_ALERT_ID}`, floodWarningPolygonAlertFeature),
+      route(
+        `${API}/alerts/${THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID}`,
+        thunderstormWatchNullGeometryAlertFeature,
+      ),
+      route(`${API}/alerts/${MULTI_POLYGON_ALERT_ID}`, multiPolygonAlertFeature),
+      route(`${API}/alerts/active?status=actual`, {
+        features: [
+          floodWarningPolygonAlertFeature,
+          multiPolygonAlertFeature,
+          thunderstormWatchNullGeometryAlertFeature,
+        ],
+      }),
+      {
+        match: (request: Request) => new URL(request.url).pathname === '/alerts',
+        respond: () =>
+          new Response(
+            JSON.stringify({
+              features: [
+                floodWarningPolygonAlertFeature,
+                thunderstormWatchNullGeometryAlertFeature,
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/geo+json' } },
+          ),
+      },
+    );
+
+    const fetchedPoly = await runToolContract(tools.getAlertTool, {
+      alert_id: FLOOD_WARNING_POLYGON_ALERT_ID,
+    });
+    const fetchedMulti = await runToolContract(tools.getAlertTool, {
+      alert_id: MULTI_POLYGON_ALERT_ID,
+    });
+    const fetchedNull = await runToolContract(tools.getAlertTool, {
+      alert_id: THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID,
+    });
+    const active = await runToolContract(tools.searchAlertsTool, {});
+    const windowed = await runToolContract(tools.searchAlertsTool, {
+      start: '2026-12-12T00:00:00Z',
+      end: '2026-12-14T00:00:00Z',
+    });
+
+    expect(fetchedPoly.isError).toBeFalsy();
+    expect(fetchedMulti.isError).toBeFalsy();
+    expect(fetchedNull.isError).toBeFalsy();
+    expect(active.isError).toBeFalsy();
+    expect(windowed.isError).toBeFalsy();
+
+    const polyAlert = (fetchedPoly.structuredContent as { alert: { geometry: unknown } }).alert;
+    const multiAlert = (fetchedMulti.structuredContent as { alert: { geometry: unknown } }).alert;
+    const nullAlert = (fetchedNull.structuredContent as { alert: { geometry: unknown } }).alert;
+    const activeAlerts = (active.structuredContent as { alerts: { geometry: unknown }[] }).alerts;
+    const windowedAlerts = (windowed.structuredContent as { alerts: { geometry: unknown }[] })
+      .alerts;
+
+    expect(polyAlert.geometry).toEqual(floodWarningPolygonAlertFeature.geometry);
+    expect(multiAlert.geometry).toEqual(multiPolygonAlertFeature.geometry);
+    expect(nullAlert.geometry).toBeNull();
+    expect(activeAlerts.map((a) => a.geometry)).toEqual([
+      floodWarningPolygonAlertFeature.geometry,
+      multiPolygonAlertFeature.geometry,
+      null,
+    ]);
+    expect(windowedAlerts.map((a) => a.geometry)).toEqual([
+      floodWarningPolygonAlertFeature.geometry,
+      null,
+    ]);
+
+    const polyText = textOf(fetchedPoly);
+    expect(polyText).toContain(`\n**Geometry:** \`${polygonJson}\`\n`);
+    expect(polyText.indexOf('**Geometry:**')).toBeLessThan(polyText.indexOf('\n\n```text\n'));
+    // Description and instruction remain the only two fenced code blocks (4 fences).
+    expect(polyText.match(/^```/gm)).toHaveLength(4);
+
+    expect(textOf(fetchedMulti)).toContain(`\n**Geometry:** \`${multiPolygonJson}\`\n`);
+    expect(textOf(fetchedNull)).not.toContain('**Geometry:**');
+
+    const activeText = textOf(active);
+    expect(activeText).toContain(`\n**Geometry:** \`${polygonJson}\`\n`);
+    expect(activeText).toContain(`\n**Geometry:** \`${multiPolygonJson}\`\n`);
+    expect(activeText.match(/^\*\*Geometry:\*\*/gm)).toHaveLength(2);
+
+    const windowedText = textOf(windowed);
+    expect(windowedText).toContain(`\n**Geometry:** \`${polygonJson}\`\n`);
+    expect(windowedText.match(/^\*\*Geometry:\*\*/gm)).toHaveLength(1);
   });
 });

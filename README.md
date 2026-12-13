@@ -7,13 +7,13 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.12.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nws-weather-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.4.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nws-weather-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nws-weather-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.12.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nws-weather-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nws-weather-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nws-weather-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/nws-weather-mcp-server/releases/latest/download/nws-weather-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=nws-weather-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvbndzLXdlYXRoZXItbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22nws-weather-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fnws-weather-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/nws-weather-mcp-server/releases/latest/download/nws-weather-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22nws-weather-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Fnws-weather-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -35,7 +35,7 @@ Real-time US weather from the National Weather Service: forecasts, active and re
 
 | Tool | Description |
 |:----------|:------------|
-| `nws_get_forecast` | 7-day or hourly forecast for coordinates. Resolves NWS grid internally. |
+| `nws_get_forecast` | 7-day or hourly forecast for coordinates. Resolves NWS grid internally; optional precipitation amounts, peak wind gusts, and mean sky cover. |
 | `nws_search_alerts` | Active weather alerts, or the alert messages issued in a window within the last 7 days, filtered by area, point, zone, event, severity, urgency, certainty, message type, and status. |
 | `nws_get_alert` | One alert message by ID, current or superseded (~7-day retention). |
 | `nws_get_alert_counts` | Active alert counts nationwide, per state/territory or marine area, and per marine region. |
@@ -62,7 +62,8 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 - `latitude` + `longitude`; returns 14 named 12-hour periods (~7 days) by default, or with `hourly: true` one-hour periods with dewpoint and humidity (~156 over 7 days, paged by `limit`)
 - `limit` (default 48, at most 156) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`
 - `nextCursor` carries its mode and page size, so an hourly walk continues hourly without resending `hourly: true`
-- `include_gusts: true` adds each period's peak wind gust as `windGustKmh`, read from the NWS grid's `windGust` layer: the highest gust among the grid intervals overlapping the period, so a 12-hour period reports its peak, not the gust at every hour in it. `null` when no interval has a value; unavailable gusts are explained in `notice` and leave the forecast intact. Applies per call, including cursor pages, and shares one grid request with `include_amounts`
+- `include_gusts: true` adds each period's peak wind gust as `windGustKmh`, read from the NWS grid's `windGust` layer: the highest gust among the grid intervals overlapping the period, so a 12-hour period reports its peak, not the gust at every hour in it. `null` when no interval has a value; unavailable gusts are explained in `notice` and leave the forecast intact. Applies per call, including cursor pages, and shares one grid request with `include_amounts` and `include_sky_cover`
+- `include_sky_cover: true` adds each period's duration-weighted mean sky cover as `skyCoverPct` (whole percent), read from the NWS grid's `skyCover` layer: weighted across overlapping non-null intervals, so a 12-hour period reports its mean, not the sky cover at every hour in it. `null` when no overlapping interval has a value; unavailable sky cover is explained in `notice` and leaves the forecast intact. Applies per call, including cursor pages, and shares one grid request with `include_amounts` and `include_gusts`
 - `location` names the nearest named place NWS gives for the point, with `distanceFromCityKm` and `bearingFromCity` from that place to the point, and `gridElevationM`, the elevation of the forecast grid cell the periods describe
 - `include_amounts: true` adds every native `quantitativePrecipitation`, `snowfallAmount`, and `iceAccumulation` interval as `precipitationAmounts` (`layer`, `uom`, `values` with `validTime` and `value`), plus the separate `amountsUpdateTime`. Default false; resend it on any cursor page that needs amounts. Interval strings, units, zeroes, and nulls stay unchanged. Missing layers and unavailable amounts are explained in `notice`; present empty layers carry `values: []`. Absent units or update time are null. An unavailable amount feed leaves the main forecast available.
 - Returns `updateTime`, when the grid's forecast data was last updated, beside `generatedAt`; a `notice` flags a grid not updated in more than 24 hours
@@ -79,13 +80,13 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 - `limit` (default 25, at most 499) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`. An active search's `totalCount` still reports every distinct match, so a small limit gives a digest of a broad search
 - `nextCursor` carries the query's filters, window, and page size, so pass it back as `cursor` on its own; filters sent with it are ignored. A windowed walk returns each message once, however many share an issuance time
 - Each `affectedZones` entry carries its zone `type` (`forecast`/`county`/`fire`); `references` lists superseded messages newest first by `sent`; a `point` outside NWS coverage fails with `invalid_point`
-- Each alert carries `office` (the issuing office code for `nws_get_office_discussion`, e.g. `RIW`), raw `vtec` strings, the `nwsHeadline`, and `hazard` tags such as `maxHailSize` and `maxWindGust`, verbatim
+- Each alert carries `office` (the issuing office code for `nws_get_office_discussion`, e.g. `RIW`), raw `vtec` strings, the `nwsHeadline`, `hazard` tags such as `maxHailSize` and `maxWindGust` verbatim, and `geometry` (GeoJSON `Polygon`/`MultiPolygon` footprint on storm-based warnings; `null` on zone-based alerts where `affectedZones` is the full footprint)
 
 ---
 
 ### `nws_get_alert` <sub>tool</sub>
 
-- `alert_id`: an alert `id` from `nws_search_alerts`, or a `references[].identifier` from any alert; returns `{ alert }` in the same shape as `nws_search_alerts`, including superseded messages
+- `alert_id`: an alert `id` from `nws_search_alerts`, or a `references[].identifier` from any alert; returns `{ alert }` in the same shape as `nws_search_alerts` (including storm-based polygon `geometry` when present), including superseded messages
 - A malformed ID, an unknown one, and one past NWS's ~7-day retention all fail with `alert_not_found`
 
 ---
@@ -99,7 +100,7 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 ### `nws_get_observations` <sub>tool</sub>
 
-- Look up by coordinates (resolves nearest station) or `station_id` directly
+- Look up by coordinates (resolves nearest station) or `station_id` directly; a 3-letter airport code that 404s (e.g. `SEA`) probes `K{id}` and suggests the confirmed ICAO station in `station_not_found` without silently substituting
 - `barometricPressurePa` is the altimeter setting (METAR A group; other networks such as CWOP fill it with their own reading); `seaLevelPressurePa` is the sea-level pressure from an hourly METAR's `SLP` remark, `null` on 5-minute records and whenever NWS sends none. They differ by several hPa at high-elevation stations, and each renders on its own line (`Altimeter`, `Sea-Level Pressure`)
 - Dual-unit display on every measurement (F/C, mph/km/h, inHg/hPa, mi/km, in/mm), temperatures to one decimal; 1-, 3-, and 6-hour precipitation amounts from hourly reports, with `0` a trace and `null` no amount reported; observations older than 2 hours carry a staleness notice, and a separate warning flags a station with most measurements unavailable
 - `rawMessage` is the station's raw report exactly as NWS received it (a METAR on airport stations), `""` when NWS sends none, and can carry values NWS left undecoded; the limited-data warning points to it when it is present
@@ -111,7 +112,7 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 - `station_id` (from `nws_find_stations`); optional `start` (inclusive) and `end` (exclusive) as ISO 8601 date-times with seconds and an offset (lowercase `t`/`z` and an offset without its colon, `+0000`, also read); newest first, back through the ~7 days NWS keeps
 - `limit` (default 24, at most 499) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`
-- Each observation carries the `nws_get_observations` measurement fields, altimeter (`barometricPressurePa`) and sea-level pressure (`seaLevelPressurePa`, hourly records only) included and rendered as separate table columns, `null` where the station reported nothing, plus the station's `rawMessage` (a `Raw Report` column); an unknown station fails with `station_not_found`, and a malformed window or a `start` not before `end` with `invalid_time_window`
+- Each observation carries the `nws_get_observations` measurement fields, altimeter (`barometricPressurePa`) and sea-level pressure (`seaLevelPressurePa`, hourly records only) included and rendered as separate table columns, `null` where the station reported nothing, plus the station's `rawMessage` (a `Raw Report` column); an unknown station fails with `station_not_found` (a 3-letter code that 404s probes `K{id}` to suggest the ICAO station without substituting), and a malformed window or a `start` not before `end` with `invalid_time_window`
 - `nextCursor` appears only when older observations remain; there is no `totalCount`, since NWS reports none for a window
 
 ---
@@ -119,7 +120,7 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 ### `nws_find_stations` <sub>tool</sub>
 
 - `latitude` + `longitude`; optional `limit` (default 10, at most 500) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`, and `totalCount` still reports every station near the point
-- Nearest first; each result carries the station ID for `nws_get_observations`, distance (km), bearing, zone codes, elevation, and time zone
+- Nearest first (stations missing coordinates sort last with `null` distance and bearing); each result carries the station ID for `nws_get_observations`, distance (km), bearing, zone codes, elevation, and time zone
 
 ---
 
@@ -152,7 +153,7 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 ### `nws://alert-types` <sub>resource</sub>
 
 - Static list of all valid NWS alert event type names, returned as `application/json`
-- No parameters; cached publicly for 1 hour
+- No parameters; advertises a 1-hour public MCP cache hint (fetches uncached server-side)
 
 ## Features
 
@@ -161,8 +162,8 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 NWS-specific:
 
 - Sends the required `User-Agent` header automatically (configurable via `NWS_USER_AGENT`) — NWS returns 403 without one
-- Automatic coordinate-to-grid resolution via `/points`, cached for 1h since grid cells rarely change
-- Request timeouts plus retry/backoff for transient NWS API failures
+- Automatic coordinate-to-grid resolution via `/points`, cached in-process (1h TTL, 1,000-entry cap) alongside zone source-check records
+- Per-attempt timeouts, retry/backoff for transient NWS API failures, and a shared 55s call deadline across chained multi-hop paths
 - Zero-auth access — no API keys required
 - Paged results — pass the returned `nextCursor` back as `cursor` for the next page (omitted on the last page)
 
@@ -213,8 +214,16 @@ For other clients, add this to the MCP config file:
 | `MCP_HTTP_HOST` | Hostname for HTTP server. | `127.0.0.1` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateful`, `stateless`, or `auto`. | `stateless` |
 | `MCP_LOG_LEVEL` | Log level: `debug`, `info`, `notice`, `warning`, `error`. | `info` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry instrumentation](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry) (spans, metrics, completion logs). | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](.env.example) for the full list including auth, storage, and OpenTelemetry options.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

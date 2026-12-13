@@ -1,20 +1,41 @@
 /**
- * @fileoverview Derives one point guaranteed to lie inside an NWS zone from the
- * zone record's GeoJSON geometry. A bounding-box center or area centroid is not
- * enough: for concave or multi-part zones (Alaska coastal zones, island groups)
- * both routinely fall outside the zone.
+ * @fileoverview GeoJSON Polygon/MultiPolygon validation, cloning, and interior-point
+ * derivation for NWS zones and storm-based alerts. A bounding-box center or area centroid
+ * is not enough for concave or multi-part zones (Alaska coastal zones, island groups)
+ * because both routinely fall outside the zone.
  * @module services/nws/interior-point
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
 
-/** GeoJSON position, `[lon, lat]`; any trailing altitude is ignored. */
-const PositionSchema = z.tuple([z.number(), z.number()]).rest(z.number());
+/** RFC 7946 GeoJSON position: `[lon, lat]` or `[lon, lat, alt]` with finite numbers. */
+const PositionSchema = z.union([
+  z.tuple([z.number(), z.number()]),
+  z.tuple([z.number(), z.number(), z.number()]),
+]);
 const PolygonSchema = z.array(z.array(PositionSchema).min(4)).min(1);
-const ZoneGeometrySchema = z.discriminatedUnion('type', [
+
+/** Strict RFC 7946 validator for GeoJSON Polygon or MultiPolygon footprints (strips extra keys). */
+export const AlertGeometrySchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('Polygon'), coordinates: PolygonSchema }),
   z.object({ type: z.literal('MultiPolygon'), coordinates: z.array(PolygonSchema).min(1) }),
 ]);
+
+/** Validated GeoJSON Polygon or MultiPolygon footprint for storm-based alerts. */
+export type AlertGeometry =
+  | {
+      readonly type: 'Polygon';
+      readonly coordinates: readonly (readonly (readonly number[])[])[];
+    }
+  | {
+      readonly type: 'MultiPolygon';
+      readonly coordinates: readonly (readonly (readonly (readonly number[])[])[])[];
+    };
+
+/** Mutable deep copy of an AlertGeometry, assignable to both AlertGeometry and tool output schemas. */
+export type MutableAlertGeometry =
+  | { type: 'Polygon'; coordinates: number[][][] }
+  | { type: 'MultiPolygon'; coordinates: number[][][][] };
 
 type Ring = z.infer<typeof PolygonSchema>[number];
 type Polygon = z.infer<typeof PolygonSchema>;
@@ -23,6 +44,32 @@ type Polygon = z.infer<typeof PolygonSchema>;
 export interface InteriorPoint {
   readonly latitude: number;
   readonly longitude: number;
+}
+
+/**
+ * Validate a raw upstream geometry as an RFC 7946 Polygon or MultiPolygon, stripping extra
+ * GeoJSON keys such as `bbox`. Returns null for null, undefined, non-polygon geometries,
+ * or malformed coordinates.
+ */
+export function parseAlertGeometry(raw: unknown): AlertGeometry | null {
+  const parsed = AlertGeometrySchema.safeParse(raw);
+  return parsed.success ? parsed.data : null;
+}
+
+/** Return a deep-copied mutable geometry so tool outputs cannot mutate the service Alert. */
+export function cloneAlertGeometry(geometry: AlertGeometry): MutableAlertGeometry {
+  if (geometry.type === 'Polygon') {
+    return {
+      type: 'Polygon',
+      coordinates: geometry.coordinates.map((ring) => ring.map((position) => [...position])),
+    };
+  }
+  return {
+    type: 'MultiPolygon',
+    coordinates: geometry.coordinates.map((polygon) =>
+      polygon.map((ring) => ring.map((position) => [...position])),
+    ),
+  };
 }
 
 /** Signed shoelace area of a ring, in squared degrees. */
@@ -74,7 +121,7 @@ const round4 = (n: number) => Math.round(n * 10_000) / 10_000;
  * or non-areal geometry, malformed coordinates, or a part with no interior.
  */
 export function interiorPoint(geometry: unknown): InteriorPoint | undefined {
-  const parsed = ZoneGeometrySchema.safeParse(geometry);
+  const parsed = AlertGeometrySchema.safeParse(geometry);
   if (!parsed.success) return;
   const polygons =
     parsed.data.type === 'Polygon' ? [parsed.data.coordinates] : parsed.data.coordinates;

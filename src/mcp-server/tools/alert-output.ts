@@ -7,6 +7,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline, markdown } from '@cyanheads/mcp-ts-core/utils';
+import { cloneAlertGeometry } from '@/services/nws/interior-point.js';
 import type { ALERT_HAZARD_KEYS, Alert } from '@/services/nws/types.js';
 import { formatTimestamp, zoneCodeToTimeZone } from './format-utils.js';
 
@@ -169,6 +170,19 @@ export const alertOutputSchema = z
           .describe('Affected zone with its NWS zone type'),
       )
       .describe('Affected zones, each with the zone type that decides where it can chain'),
+    geometry: z
+      .object({
+        type: z.enum(['Polygon', 'MultiPolygon']).describe('GeoJSON geometry type'),
+        coordinates: z
+          .array(z.unknown())
+          .describe(
+            'GeoJSON coordinates: for Polygon, an array of linear rings ([[[lon, lat], ...]]); for MultiPolygon, an array of polygon ring lists ([[[[lon, lat], ...]]]).',
+          ),
+      })
+      .nullable()
+      .describe(
+        'GeoJSON Polygon or MultiPolygon footprint for storm-based warnings; null for zone-based alerts where affectedZones is the full footprint.',
+      ),
   })
   .describe('Single alert message with event, severity, area, and timing');
 
@@ -183,6 +197,7 @@ export function toAlertOutput(alert: Alert): AlertOutput {
     references: [...alert.references],
     vtec: [...alert.vtec],
     hazard: alert.hazard && { ...alert.hazard },
+    geometry: alert.geometry ? cloneAlertGeometry(alert.geometry) : null,
   };
 }
 
@@ -239,6 +254,9 @@ export function alertMarkdownLines(alert: AlertOutput): string[] {
       ([key, value]) => `${key}: ${escapeMarkdownInline(String(value))}`,
     );
     lines.push(`**Hazard tags:** ${tags.join('; ')}`);
+  }
+  if (alert.geometry !== null) {
+    lines.push(`**Geometry:** ${markdown().inlineCode(JSON.stringify(alert.geometry)).build()}`);
   }
   // NWS hard-wraps both texts, with `* WHAT...` bullets and Markdown
   // metacharacters, so each goes in a fenced block a CommonMark parse reads back

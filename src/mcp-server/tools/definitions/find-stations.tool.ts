@@ -62,8 +62,18 @@ export const findStationsTool = tool('nws_find_stations', {
           .object({
             stationId: z.string().describe('Station identifier (e.g., "KSEA")'),
             name: z.string().describe('Station name'),
-            distanceKm: z.number().describe('Distance from query point in kilometers'),
-            bearing: z.string().describe('Compass bearing from query point (e.g., "NW")'),
+            distanceKm: z
+              .number()
+              .nullable()
+              .describe(
+                'Distance from query point in kilometers; null when station coordinates are unavailable',
+              ),
+            bearing: z
+              .string()
+              .nullable()
+              .describe(
+                'Compass bearing from query point (e.g., "NW"); null when station coordinates are unavailable',
+              ),
             elevationM: z.number().nullable().describe('Elevation in meters'),
             timeZone: z.string().describe('IANA time zone'),
             county: z.string().describe('County zone code (e.g., "WAC033")'),
@@ -186,9 +196,11 @@ export const findStationsTool = tool('nws_find_stations', {
     lines.push('|:--------|:-----|:---------|:--------|:----------|:----------|:-------|:-----|');
 
     for (const s of result.stations) {
+      const dist = s.distanceKm != null ? `${s.distanceKm} km` : '—';
+      const bear = s.bearing != null ? escapeMarkdownInline(s.bearing) : '—';
       const elev = s.elevationM != null ? `${Math.round(s.elevationM)}m` : '—';
       lines.push(
-        `| ${escapeMarkdownInline(s.stationId)} | ${escapeMarkdownInline(s.name)} | ${s.distanceKm} km | ${escapeMarkdownInline(s.bearing)} | ${elev} | ${escapeMarkdownInline(s.timeZone)} | ${escapeMarkdownInline(s.county)} | ${escapeMarkdownInline(s.forecastZone)} |`,
+        `| ${escapeMarkdownInline(s.stationId)} | ${escapeMarkdownInline(s.name)} | ${dist} | ${bear} | ${elev} | ${escapeMarkdownInline(s.timeZone)} | ${escapeMarkdownInline(s.county)} | ${escapeMarkdownInline(s.forecastZone)} |`,
       );
     }
 

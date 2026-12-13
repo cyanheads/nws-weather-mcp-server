@@ -22,12 +22,16 @@ import {
   currentAlertFeature,
   duplicateAlertsResponse,
   emptyAlertsResponse,
+  FLOOD_WARNING_POLYGON_ALERT_ID,
+  floodWarningPolygonAlertFeature,
   forecastResponse,
   gridlessMarinePointsResponse,
   invalidAlertProblem,
   KEEPALIVE_ALERT_ID,
   keepaliveAlertFeature,
   landOnlyAlertCountsResponse,
+  MULTI_POLYGON_ALERT_ID,
+  multiPolygonAlertFeature,
   notFoundProblem,
   observationFeature,
   observationResponse,
@@ -39,6 +43,8 @@ import {
   stationInfoResponse,
   stationsResponse,
   supersededAlertFeature,
+  THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID,
+  thunderstormWatchNullGeometryAlertFeature,
   unexpectedProblem,
   updateAlertsResponse,
   updateAlertWithReferences,
@@ -360,9 +366,13 @@ describe('NwsService', () => {
                 urgency: 'Expected',
                 certainty: 'Likely',
                 areaDesc: 'Chelan County',
+                sent: '2026-06-21T10:30:00-07:00',
+                effective: '2026-06-21T10:30:00-07:00',
                 onset: '2026-06-21T11:00:00-07:00',
                 ends: null,
                 expires: '2026-06-27T12:00:00-07:00',
+                status: 'Actual',
+                messageType: 'Alert',
                 senderName: 'NWS Pendleton OR',
                 affectedZones: ['https://api.weather.gov/zones/forecast/WAZ027'],
               },
@@ -1240,6 +1250,7 @@ describe('NwsService', () => {
         vtec: [],
         nwsHeadline: null,
         hazard: null,
+        geometry: null,
       });
     });
 
@@ -1392,6 +1403,101 @@ describe('NwsService', () => {
       // Multi-digit segment versions occur upstream (versions .1–.3 observed).
       expect(service.ALERT_ID_PATTERN.test(CURRENT_ALERT_ID.replace(/\.1$/, '.12'))).toBe(true);
       expect(service.ALERT_ID_PATTERN.flags).toBe('');
+    });
+
+    it('parses Polygon and MultiPolygon geometry, strips extra keys, and coerces null/omitted/non-polygon/malformed to null (issue #95)', async () => {
+      const withBbox = {
+        ...floodWarningPolygonAlertFeature,
+        geometry: {
+          ...floodWarningPolygonAlertFeature.geometry,
+          bbox: [-113.03, 32.97, -112.26, 33.41],
+        },
+      };
+      const omittedGeometry = { properties: thunderstormWatchNullGeometryAlertFeature.properties };
+      const pointGeometry = {
+        ...thunderstormWatchNullGeometryAlertFeature,
+        geometry: { type: 'Point', coordinates: [-122.3, 47.6] },
+      };
+      const lineGeometry = {
+        ...thunderstormWatchNullGeometryAlertFeature,
+        geometry: {
+          type: 'LineString',
+          coordinates: [
+            [-122.3, 47.6],
+            [-122.2, 47.7],
+          ],
+        },
+      };
+      const malformedPolygon = {
+        ...thunderstormWatchNullGeometryAlertFeature,
+        geometry: {
+          type: 'Polygon',
+          coordinates: [
+            [
+              [-122.3, 47.6],
+              [-122.2, 47.6],
+              [-122.2, 47.7],
+            ],
+          ],
+        },
+      };
+
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(withBbox))
+        .mockResolvedValueOnce(jsonResponse(multiPolygonAlertFeature))
+        .mockResolvedValueOnce(jsonResponse(thunderstormWatchNullGeometryAlertFeature))
+        .mockResolvedValueOnce(jsonResponse(omittedGeometry))
+        .mockResolvedValueOnce(jsonResponse(pointGeometry))
+        .mockResolvedValueOnce(jsonResponse(lineGeometry))
+        .mockResolvedValueOnce(jsonResponse(malformedPolygon))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: [
+              withBbox,
+              multiPolygonAlertFeature,
+              thunderstormWatchNullGeometryAlertFeature,
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: [withBbox, thunderstormWatchNullGeometryAlertFeature],
+          }),
+        );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const nws = service.getNwsService();
+
+      const polygon = await nws.getAlert(FLOOD_WARNING_POLYGON_ALERT_ID, ctx);
+      expect(polygon.geometry).toEqual(floodWarningPolygonAlertFeature.geometry);
+      expect(polygon.geometry).not.toHaveProperty('bbox');
+
+      const multi = await nws.getAlert(MULTI_POLYGON_ALERT_ID, ctx);
+      expect(multi.geometry).toEqual(multiPolygonAlertFeature.geometry);
+
+      const nullGeom = await nws.getAlert(THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID, ctx);
+      expect(nullGeom.geometry).toBeNull();
+
+      for (let i = 0; i < 4; i++) {
+        const coerced = await nws.getAlert(THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID, ctx);
+        expect(coerced.geometry).toBeNull();
+      }
+
+      const active = await nws.searchAlerts({}, ctx);
+      expect(active.alerts.map((a) => a.geometry)).toEqual([
+        floodWarningPolygonAlertFeature.geometry,
+        multiPolygonAlertFeature.geometry,
+        null,
+      ]);
+
+      const windowed = await nws.searchAlertWindow(
+        { start: '2026-12-12T00:00:00Z', end: '2026-12-14T00:00:00Z', limit: 10 },
+        ctx,
+      );
+      expect(windowed.alerts.map((a) => a.geometry)).toEqual([
+        floodWarningPolygonAlertFeature.geometry,
+        null,
+      ]);
     });
   });
 
@@ -1811,6 +1917,290 @@ describe('NwsService', () => {
       await expect(result).rejects.toMatchObject({ code: JsonRpcErrorCode.NotFound });
       await expect(result).rejects.toThrow('No observation stations found');
     });
+
+    describe('K-prefixed ICAO hint on 3-letter station_not_found (issue #94)', () => {
+      const EXPECTED_HINT =
+        'Retry with station_id "KSEA", or use nws_find_stations to discover valid station IDs near a coordinate.';
+
+      it.each([
+        ['uppercase', 'SEA'],
+        ['lowercase', 'sea'],
+      ])(
+        'probes K{id} after 404 on %s 3-letter ID and names KSEA with station name',
+        async (_label, inputId) => {
+          mockFetch.mockImplementation(async (input) => {
+            const url = String(input);
+            if (url === 'https://api.weather.gov/stations/SEA')
+              return jsonResponse(notFoundProblem, 404);
+            if (url === 'https://api.weather.gov/stations/SEA/observations/latest') {
+              return jsonResponse(notFoundProblem, 404);
+            }
+            if (url === 'https://api.weather.gov/stations/KSEA') {
+              return jsonResponse(stationInfoResponse);
+            }
+            throw new Error(`Unexpected URL: ${url}`);
+          });
+
+          const ctx = createMockContext({ tenantId: 'test' });
+          const error = await service
+            .getNwsService()
+            .getObservation({ stationId: inputId }, ctx)
+            .catch((e: unknown) => e);
+
+          expect(error).toMatchObject({
+            code: JsonRpcErrorCode.NotFound,
+            message:
+              "Station 'SEA' not found. Did you mean KSEA (Seattle, Seattle-Tacoma International Airport)?",
+            data: {
+              stationId: 'SEA',
+              reason: 'station_not_found',
+              recovery: { hint: EXPECTED_HINT },
+            },
+          });
+          expect(mockFetch.mock.calls.map(([input]) => String(input))).toContain(
+            'https://api.weather.gov/stations/KSEA',
+          );
+        },
+      );
+
+      it.each([
+        ['missing', { properties: { stationIdentifier: 'KSEA' } }],
+        ['null', { properties: { stationIdentifier: 'KSEA', name: null } }],
+        ['blank', { properties: { stationIdentifier: 'KSEA', name: '   ' } }],
+      ])('omits empty parentheses when K{id} properties.name is %s', async (_label, body) => {
+        mockFetch.mockImplementation(async (input) => {
+          const url = String(input);
+          if (url === 'https://api.weather.gov/stations/KSEA') return jsonResponse(body);
+          return jsonResponse(notFoundProblem, 404);
+        });
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        const error = await service
+          .getNwsService()
+          .getObservation({ stationId: 'SEA' }, ctx)
+          .catch((e: unknown) => e);
+
+        expect(error).toMatchObject({
+          code: JsonRpcErrorCode.NotFound,
+          message: "Station 'SEA' not found. Did you mean KSEA?",
+          data: {
+            stationId: 'SEA',
+            reason: 'station_not_found',
+            recovery: { hint: EXPECTED_HINT },
+          },
+        });
+      });
+
+      it('returns unchanged station_not_found when K{id} also 404s (e.g., ANC -> KANC)', async () => {
+        mockFetch.mockImplementation(async () => jsonResponse(notFoundProblem, 404));
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        const error = await service
+          .getNwsService()
+          .getObservation({ stationId: 'ANC' }, ctx)
+          .catch((e: unknown) => e);
+
+        expect(error).toMatchObject({
+          code: JsonRpcErrorCode.NotFound,
+          message: "Station 'ANC' not found.",
+          data: { stationId: 'ANC', reason: 'station_not_found' },
+        });
+        expect((error as { data?: { recovery?: unknown } }).data?.recovery).toBeUndefined();
+        expect(mockFetch.mock.calls.map(([input]) => String(input))).toContain(
+          'https://api.weather.gov/stations/KANC',
+        );
+      });
+
+      it.each(['KZZQ', '123', 'S43', '../SEA'])(
+        'never probes K{id} for non-3-letter ID %j',
+        async (stationId) => {
+          mockFetch.mockImplementation(async () => jsonResponse(notFoundProblem, 404));
+
+          const ctx = createMockContext({ tenantId: 'test' });
+          await expect(
+            service.getNwsService().getObservation({ stationId }, ctx),
+          ).rejects.toMatchObject({
+            code: JsonRpcErrorCode.NotFound,
+            data: { reason: 'station_not_found' },
+          });
+
+          const urls = mockFetch.mock.calls.map(([input]) => String(input));
+          expect(urls.some((u) => u.includes(`/stations/K${stationId.toUpperCase()}`))).toBe(false);
+        },
+      );
+
+      it('never probes K{id} when primary 3-letter lookup succeeds or fails with 5xx', async () => {
+        mockFetch
+          .mockResolvedValueOnce(jsonResponse(stationInfoResponse))
+          .mockResolvedValueOnce(jsonResponse(observationResponse));
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await service.getNwsService().getObservation({ stationId: 'ABC' }, ctx);
+        expect(mockFetch.mock.calls.map(([input]) => String(input))).not.toContain(
+          'https://api.weather.gov/stations/KABC',
+        );
+
+        mockFetch.mockReset();
+        mockFetch.mockImplementation(async (input) => {
+          const url = String(input);
+          if (url === 'https://api.weather.gov/stations/SEA')
+            return jsonResponse(unexpectedProblem, 500);
+          return jsonResponse(observationResponse);
+        });
+
+        await expect(
+          service.getNwsService().getObservation({ stationId: 'SEA' }, ctx),
+        ).rejects.toMatchObject({ code: JsonRpcErrorCode.ServiceUnavailable });
+        expect(mockFetch.mock.calls.map(([input]) => String(input))).not.toContain(
+          'https://api.weather.gov/stations/KSEA',
+        );
+      });
+
+      it.each([
+        ['HTTP 500', () => jsonResponse(unexpectedProblem, 500)],
+        ['invalid JSON', () => new Response('not-json', { status: 200 })],
+        ['empty object', () => jsonResponse({})],
+        ['missing stationIdentifier', () => jsonResponse({ properties: {} })],
+        [
+          'blank stationIdentifier',
+          () => jsonResponse({ properties: { stationIdentifier: '  ' } }),
+        ],
+        [
+          'non-string stationIdentifier',
+          () => jsonResponse({ properties: { stationIdentifier: 123, name: 'Bad' } }),
+        ],
+        [
+          'non-string name',
+          () => jsonResponse({ properties: { stationIdentifier: 'KSEA', name: 42 } }),
+        ],
+      ])(
+        'degrades silently to unchanged station_not_found when K{id} probe returns %s',
+        async (_label, makeProbeResponse) => {
+          mockFetch.mockImplementation(async (input) => {
+            const url = String(input);
+            if (url === 'https://api.weather.gov/stations/KSEA') return makeProbeResponse();
+            return jsonResponse(notFoundProblem, 404);
+          });
+
+          const ctx = createMockContext({ tenantId: 'test' });
+          const error = await service
+            .getNwsService()
+            .getObservation({ stationId: 'SEA' }, ctx)
+            .catch((e: unknown) => e);
+
+          expect(error).toMatchObject({
+            code: JsonRpcErrorCode.NotFound,
+            message: "Station 'SEA' not found.",
+            data: { stationId: 'SEA', reason: 'station_not_found' },
+          });
+          expect((error as { data?: { recovery?: unknown } }).data?.recovery).toBeUndefined();
+        },
+      );
+
+      it('degrades silently when K{id} probe exceeds the 8 s best-effort timeout', async () => {
+        vi.useFakeTimers();
+        fakeTimeoutSignals();
+        try {
+          mockFetch.mockImplementation(async (input, init) => {
+            const url = String(input);
+            if (url === 'https://api.weather.gov/stations/KSEA') {
+              return new Promise<Response>((_resolve, reject) => {
+                init?.signal?.addEventListener('abort', () => {
+                  reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+                });
+              });
+            }
+            return jsonResponse(notFoundProblem, 404);
+          });
+
+          const ctx = createMockContext({ tenantId: 'test' });
+          const pending = service
+            .getNwsService()
+            .getObservation({ stationId: 'SEA' }, ctx)
+            .catch((e: unknown) => e);
+
+          await vi.advanceTimersByTimeAsync(8_000);
+          const error = await pending;
+
+          expect(error).toMatchObject({
+            code: JsonRpcErrorCode.NotFound,
+            message: "Station 'SEA' not found.",
+            data: { stationId: 'SEA', reason: 'station_not_found' },
+          });
+          expect((error as { data?: { recovery?: unknown } }).data?.recovery).toBeUndefined();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it('propagates programmer errors thrown during the K{id} probe', async () => {
+        mockFetch.mockImplementation(async (input) => {
+          const url = String(input);
+          if (url === 'https://api.weather.gov/stations/KSEA') {
+            throw new RangeError('unexpected programmer bug');
+          }
+          return jsonResponse(notFoundProblem, 404);
+        });
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await expect(
+          service.getNwsService().getObservation({ stationId: 'SEA' }, ctx),
+        ).rejects.toThrow(RangeError);
+      });
+
+      it('propagates RequestCancelled when the caller aborts during the K{id} probe', async () => {
+        const controller = new AbortController();
+        mockFetch.mockImplementation(async (input, init) => {
+          const url = String(input);
+          if (url === 'https://api.weather.gov/stations/KSEA') {
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+              });
+              controller.abort(new DOMException('Caller disconnected', 'AbortError'));
+            });
+          }
+          return jsonResponse(notFoundProblem, 404);
+        });
+
+        const ctx = createMockContext({ tenantId: 'test', signal: controller.signal });
+        await expect(
+          service.getNwsService().getObservation({ stationId: 'SEA' }, ctx),
+        ).rejects.toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
+      });
+
+      it('enriches station_not_found on getObservationHistory the same way', async () => {
+        mockFetch.mockImplementation(async (input) => {
+          const url = String(input);
+          if (url === 'https://api.weather.gov/stations/SEA')
+            return jsonResponse(notFoundProblem, 404);
+          if (url.startsWith('https://api.weather.gov/stations/SEA/observations')) {
+            return jsonResponse({ features: [] });
+          }
+          if (url === 'https://api.weather.gov/stations/KSEA') {
+            return jsonResponse(stationInfoResponse);
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        const error = await service
+          .getNwsService()
+          .getObservationHistory({ stationId: 'sea', limit: 5 }, ctx)
+          .catch((e: unknown) => e);
+
+        expect(error).toMatchObject({
+          code: JsonRpcErrorCode.NotFound,
+          message:
+            "Station 'SEA' not found. Did you mean KSEA (Seattle, Seattle-Tacoma International Airport)?",
+          data: {
+            stationId: 'SEA',
+            reason: 'station_not_found',
+            recovery: { hint: EXPECTED_HINT },
+          },
+        });
+      });
+    });
   });
 
   describe('findStations', () => {
@@ -1843,7 +2233,9 @@ describe('NwsService', () => {
       // paginateArray, which needs the complete set to offer a next page.
       expect(result.stations).toHaveLength(stationsResponse.features.length);
       const distances = result.stations.map((s) => s.distance);
-      expect(distances).toEqual([...distances].sort((a, b) => a - b));
+      expect(distances.every((d): d is number => typeof d === 'number')).toBe(true);
+      const numeric = distances.filter((d): d is number => d !== null);
+      expect(numeric).toEqual([...numeric].sort((a, b) => a - b));
     });
 
     it('returns no stations for a gridless marine point, and caches the point (issue #38)', async () => {
@@ -2805,6 +3197,831 @@ describe('NwsService', () => {
       }
 
       expect(slow).toEqual([]);
+    });
+  });
+
+  describe('upstream schema validation (issue #90)', () => {
+    it.each([
+      ['a bare number for temperature', { temperature: 14.4 }],
+      ['missing unitCode on dewpoint', { dewpoint: { value: 8.3 } }],
+      ['a string value on windSpeed', { windSpeed: { unitCode: 'wmoUnit:km_h-1', value: 'fast' } }],
+      ['a bare number on cloudLayers[].base', { cloudLayers: [{ amount: 'BKN', base: 1524 }] }],
+    ])(
+      'rejects a malformed observation NwsValue (%s) as SerializationError',
+      async (_label, override) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(stationInfoResponse)).mockResolvedValueOnce(
+          jsonResponse({
+            properties: {
+              ...observationResponse.properties,
+              ...override,
+            },
+          }),
+        );
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await expect(
+          service.getNwsService().getObservation({ stationId: 'KSEA' }, ctx),
+        ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
+      },
+    );
+
+    it('rejects a malformed nested feature in observation history as SerializationError', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse(stationInfoResponse)).mockResolvedValueOnce(
+        jsonResponse({
+          features: [
+            observationFeature('2026-09-30T10:20:00+00:00'),
+            observationFeature('2026-09-30T10:15:00+00:00', { temperature: 14.4 as unknown }),
+          ],
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      await expect(
+        service.getNwsService().getObservationHistory({ stationId: 'KSEA', limit: 5 }, ctx),
+      ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
+    });
+
+    it('accepts sparse observation wire shapes (cloudLayers: null, omitted precipitation and textDescription)', async () => {
+      const {
+        textDescription: _desc,
+        precipitationLastHour: _p1,
+        precipitationLast6Hours: _p6,
+        ...sparseProps
+      } = observationResponse.properties;
+      mockFetch.mockResolvedValueOnce(jsonResponse(stationInfoResponse)).mockResolvedValueOnce(
+        jsonResponse({
+          properties: {
+            ...sparseProps,
+            cloudLayers: null,
+          },
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const { observation } = await service
+        .getNwsService()
+        .getObservation({ stationId: 'KSEA' }, ctx);
+
+      expect(observation.textDescription).toBe('');
+      expect(observation.cloudLayers).toEqual([]);
+      expect(observation.precipitationLastHour.value).toBeNull();
+      expect(observation.precipitationLast6Hours.value).toBeNull();
+    });
+
+    it.each([
+      ['a bare number for probabilityOfPrecipitation', { probabilityOfPrecipitation: 50 }],
+      ['a bare number for dewpoint', { dewpoint: 8.5 }],
+      ['a string for temperature', { temperature: '62' }],
+    ])(
+      'rejects a malformed forecast period field (%s) past the first period as SerializationError',
+      async (_label, override) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(pointsResponse)).mockResolvedValueOnce(
+          jsonResponse({
+            properties: {
+              ...forecastResponse.properties,
+              periods: [
+                forecastResponse.properties.periods[0],
+                { ...forecastResponse.properties.periods[1], ...override },
+              ],
+            },
+          }),
+        );
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await expect(
+          service.getNwsService().getForecast(47.6062, -122.3321, false, ctx),
+        ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
+      },
+    );
+
+    it('accepts daily forecast periods omitting dewpoint and relativeHumidity', async () => {
+      const {
+        dewpoint: _d,
+        relativeHumidity: _rh,
+        ...dailyPeriod
+      } = forecastResponse.properties.periods[0]!;
+      mockFetch.mockResolvedValueOnce(jsonResponse(pointsResponse)).mockResolvedValueOnce(
+        jsonResponse({
+          properties: {
+            ...forecastResponse.properties,
+            periods: [dailyPeriod],
+          },
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const result = await service.getNwsService().getForecast(47.6062, -122.3321, false, ctx);
+
+      expect(result.forecast.periods[0]!.dewpoint).toEqual({
+        value: null,
+        unitCode: 'wmoUnit:degC',
+      });
+      expect(result.forecast.periods[0]!.relativeHumidity).toEqual({
+        value: null,
+        unitCode: 'wmoUnit:percent',
+      });
+    });
+
+    it.each(['not-a-date', '', '2026-02-30T00:00:00Z'])(
+      'rejects an unparseable alert.sent (%s) as SerializationError across alert endpoints',
+      async (badSent) => {
+        const badFeature = {
+          properties: {
+            ...alertsResponse.features[0]!.properties,
+            sent: badSent,
+          },
+        };
+        mockFetch
+          .mockResolvedValueOnce(
+            jsonResponse({
+              features: [alertsResponse.features[0], badFeature],
+            }),
+          )
+          .mockResolvedValueOnce(jsonResponse(badFeature));
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await expect(service.getNwsService().searchAlerts({}, ctx)).rejects.toMatchObject({
+          code: JsonRpcErrorCode.SerializationError,
+        });
+        await expect(service.getNwsService().getAlert(CURRENT_ALERT_ID, ctx)).rejects.toMatchObject(
+          {
+            code: JsonRpcErrorCode.SerializationError,
+          },
+        );
+      },
+    );
+
+    it('fails windowed nws_search_alerts with SerializationError (-32070), not ValidationError, when boundary alert.sent is unparseable', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          features: [
+            {
+              properties: {
+                ...alertsResponse.features[0]!.properties,
+                id: 'urn:oid:bad-boundary',
+                sent: 'not-a-date',
+              },
+            },
+            {
+              properties: {
+                ...alertsResponse.features[0]!.properties,
+                id: 'urn:oid:extra-row',
+                sent: '2026-04-03T05:00:00-07:00',
+              },
+            },
+          ],
+        }),
+      );
+      const { searchAlertsTool } = await import(
+        '@/mcp-server/tools/definitions/search-alerts.tool.js'
+      );
+
+      const result = await runToolContract(searchAlertsTool, {
+        start: '2026-04-03T00:00:00Z',
+        end: '2026-04-04T00:00:00Z',
+        limit: 1,
+      });
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.SerializationError },
+      });
+    });
+
+    it.each([
+      ['hourly', true],
+      ['7-day', false],
+    ])(
+      'fails %s nws_get_forecast with SerializationError (-32070) when /points timeZone is invalid',
+      async (_mode, hourly) => {
+        mockFetch
+          .mockResolvedValueOnce(
+            jsonResponse({
+              properties: {
+                ...pointsResponse.properties,
+                timeZone: 'Bogus/Zone',
+              },
+            }),
+          )
+          .mockResolvedValueOnce(jsonResponse(forecastResponse));
+        const { getForecastTool } = await import(
+          '@/mcp-server/tools/definitions/get-forecast.tool.js'
+        );
+
+        const result = await runToolContract(getForecastTool, {
+          latitude: 47.6062,
+          longitude: -122.3321,
+          hourly,
+        });
+
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.SerializationError },
+        });
+      },
+    );
+
+    it('rejects a gridded /points response missing gridId or with non-numeric gridX as SerializationError', async () => {
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          properties: {
+            ...pointsResponse.properties,
+            gridX: '125',
+          },
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      await expect(
+        service.getNwsService().getForecast(47.6062, -122.3321, false, ctx),
+      ).rejects.toMatchObject({ code: JsonRpcErrorCode.SerializationError });
+    });
+
+    it('coerces an invalid /stations/{id} timeZone to null without crashing format() in observation tools', async () => {
+      const bogusStation = {
+        properties: {
+          ...stationInfoResponse.properties,
+          timeZone: 'Bogus/Zone',
+        },
+      };
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(bogusStation))
+        .mockResolvedValueOnce(jsonResponse(observationResponse))
+        .mockResolvedValueOnce(jsonResponse(bogusStation))
+        .mockResolvedValueOnce(
+          jsonResponse({ features: [observationFeature('2026-09-30T10:20:00+00:00')] }),
+        );
+      const { getObservationsTool } = await import(
+        '@/mcp-server/tools/definitions/get-observations.tool.js'
+      );
+      const { getObservationHistoryTool } = await import(
+        '@/mcp-server/tools/definitions/get-observation-history.tool.js'
+      );
+
+      const latest = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
+      expect(latest.isError).toBeFalsy();
+      expect(latest.structuredContent).toMatchObject({ stationId: 'KSEA', timeZone: null });
+
+      const history = await runToolContract(getObservationHistoryTool, {
+        station_id: 'KSEA',
+        limit: 5,
+      });
+      expect(history.isError).toBeFalsy();
+      expect(history.structuredContent).toMatchObject({ stationId: 'KSEA', timeZone: null });
+    });
+
+    it('coerces an invalid station-list timeZone to null on coordinates nws_get_observations', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: stationsResponse.features.map((f) => ({
+              ...f,
+              properties: { ...f.properties, timeZone: 'Bogus/Zone' },
+            })),
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse(observationResponse));
+      const { getObservationsTool } = await import(
+        '@/mcp-server/tools/definitions/get-observations.tool.js'
+      );
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({ timeZone: null });
+    });
+
+    it('leaves distance and bearing null (never [0, 0]) and sorts unknown-geometry stations last', async () => {
+      const [first, second] = stationsResponse.features;
+      mockFetch.mockResolvedValueOnce(jsonResponse(pointsResponse)).mockResolvedValueOnce(
+        jsonResponse({
+          features: [
+            { ...first, geometry: null },
+            {
+              ...second,
+              properties: { ...second!.properties, county: undefined },
+            },
+            {
+              properties: {
+                stationIdentifier: 'KNOG',
+                name: 'No Geometry Field',
+                elevation: { unitCode: 'wmoUnit:m', value: 12 },
+                timeZone: 'America/Los_Angeles',
+                forecast: 'https://api.weather.gov/zones/forecast/WAZ558',
+              },
+            },
+            {
+              ...first,
+              properties: { ...first!.properties, stationIdentifier: 'KBAD' },
+              geometry: { type: 'Point', coordinates: ['a', 'b'] },
+            },
+          ],
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const result = await service.getNwsService().findStations(47.6062, -122.3321, ctx);
+
+      expect(result.stations.map((s) => s.stationId)).toEqual([
+        second!.properties.stationIdentifier,
+        first!.properties.stationIdentifier,
+        'KNOG',
+        'KBAD',
+      ]);
+      expect(result.stations[0]!.distance).toBeGreaterThan(0);
+      expect(result.stations[0]!.distance).toBeLessThan(50);
+      expect(result.stations[0]!.bearing).toEqual(expect.any(String));
+      expect(result.stations[0]!.county).toBe('');
+      for (const unknown of result.stations.slice(1)) {
+        expect(unknown.distance).toBeNull();
+        expect(unknown.bearing).toBeNull();
+      }
+    });
+
+    it('prefers a station with finite coordinates over a leading null-geometry station in getObservation', async () => {
+      const [first, second] = stationsResponse.features;
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: [{ ...first, geometry: null }, second],
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse(observationResponse));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const result = await service
+        .getNwsService()
+        .getObservation({ latitude: 47.6062, longitude: -122.3321 }, ctx);
+
+      expect(result.observation.stationId).toBe(second!.properties.stationIdentifier);
+      expect(result.stationDistanceKm).toBeGreaterThan(0);
+      expect(result.stationDistanceKm).toBeLessThan(50);
+    });
+
+    it('omits stationDistanceKm (never fabricating [0, 0]) when every listed station has geometry: null', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(
+          jsonResponse({
+            features: stationsResponse.features.map((feature) => ({
+              ...feature,
+              geometry: null,
+            })),
+          }),
+        )
+        .mockResolvedValueOnce(jsonResponse(observationResponse));
+      const { getObservationsTool } = await import(
+        '@/mcp-server/tools/definitions/get-observations.tool.js'
+      );
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 47.6062,
+        longitude: -122.3321,
+      });
+      const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).not.toHaveProperty('stationDistanceKm');
+      expect(text).not.toContain('Station Distance');
+    });
+
+    it.each([
+      ['non-numeric total', { ...alertCountsResponse, total: '224' }],
+      ['non-numeric area count', { ...alertCountsResponse, areas: { WA: 'two' } }],
+      ['non-empty regions array', { ...alertCountsResponse, regions: ['GM'] }],
+    ])(
+      'rejects malformed /alerts/active/count (%s) as SerializationError',
+      async (_label, body) => {
+        mockFetch.mockResolvedValueOnce(jsonResponse(body));
+
+        const ctx = createMockContext({ tenantId: 'test' });
+        await expect(service.getNwsService().getAlertCounts(ctx)).rejects.toMatchObject({
+          code: JsonRpcErrorCode.SerializationError,
+        });
+      },
+    );
+  });
+
+  describe('points cache eviction and instance scoping (issue #91)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('isolates /points cache per NwsService instance when initNwsService() is called again', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(jsonResponse(forecastResponse))
+        .mockResolvedValueOnce(jsonResponse(pointsResponse))
+        .mockResolvedValueOnce(jsonResponse(forecastResponse));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      await service.getNwsService().getForecast(47.6062, -122.3321, false, ctx);
+      // Re-initializing without vi.resetModules() must start with an empty cache.
+      service.initNwsService();
+      await service.getNwsService().getForecast(47.6062, -122.3321, false, ctx);
+
+      const pointsCalls = mockFetch.mock.calls.filter(([u]) => String(u).includes('/points/'));
+      expect(pointsCalls).toHaveLength(2);
+    });
+
+    it('evicts expired /points entries and caps retained entries at 1,000', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+
+      let pointsRequests = 0;
+      mockFetch.mockImplementation(async (input) => {
+        const url = String(input);
+        if (url.includes('/points/')) {
+          pointsRequests += 1;
+          return jsonResponse(gridlessMarinePointsResponse);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const nws = service.getNwsService();
+
+      // Populate 1,001 distinct 4-decimal coordinates within the TTL window.
+      // Entry 0 must be evicted when entry 1,000 is inserted, while entry 1 stays cached.
+      for (let i = 0; i <= 1_000; i += 1) {
+        const lat = Number((25 + i * 0.001).toFixed(4));
+        await nws.findStations(lat, -80.1, ctx);
+      }
+      expect(pointsRequests).toBe(1_001);
+
+      // Entry 1 (25.001) is still within the 1,000-entry cap → cache hit.
+      await nws.findStations(25.001, -80.1, ctx);
+      expect(pointsRequests).toBe(1_001);
+
+      // Entry 0 (25.0) was evicted as oldest → re-fetched.
+      await nws.findStations(25, -80.1, ctx);
+      expect(pointsRequests).toBe(1_002);
+
+      // Past the 1-hour TTL, re-fetching a previously cached coordinate hits /points again.
+      vi.advanceTimersByTime(3_600_000);
+      await nws.findStations(25, -80.1, ctx);
+      expect(pointsRequests).toBe(1_003);
+    });
+
+    it('deletes expired /points entry on read even when the refresh fails', async () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const nws = service.getNwsService();
+
+      mockFetch.mockResolvedValueOnce(jsonResponse(gridlessMarinePointsResponse));
+      await nws.findStations(25.5, -80.5, ctx);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      // Advance past 1-hour TTL, then fail the refresh with 404.
+      vi.advanceTimersByTime(3_600_000);
+      mockFetch.mockResolvedValueOnce(jsonResponse(notFoundProblem, 404));
+      await expect(nws.findStations(25.5, -80.5, ctx)).rejects.toMatchObject({
+        code: JsonRpcErrorCode.ValidationError,
+      });
+
+      // Rolling the clock back inside the old TTL proves the expired entry was deleted, not left stale.
+      vi.setSystemTime(new Date('2026-12-01T00:30:00Z'));
+      mockFetch.mockResolvedValueOnce(jsonResponse(gridlessMarinePointsResponse));
+      await nws.findStations(25.5, -80.5, ctx);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('TtlCache deletes expired entries on get, sweeps head on set, moves refreshes to tail, and evicts oldest at cap', () => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+
+      const cache = new service.TtlCache<string>(1_000, 3);
+      cache.set('a', 'v1');
+      vi.advanceTimersByTime(400);
+      cache.set('b', 'v2');
+      vi.advanceTimersByTime(400);
+      cache.set('c', 'v3');
+      expect(cache.size).toBe(3);
+
+      // Refresh 'a' at t=800 ms -> moves to tail (expires 1800), leaving 'b' (1400) as oldest.
+      cache.set('a', 'v1-refreshed');
+      expect(cache.size).toBe(3);
+      expect(cache.get('a')).toBe('v1-refreshed');
+
+      // Inserting 'd' at t=900 ms hits cap (3) -> must evict oldest ('b'), keeping 'c' and refreshed 'a'.
+      vi.advanceTimersByTime(100);
+      cache.set('d', 'v4');
+      expect(cache.size).toBe(3);
+      expect(cache.get('b')).toBeUndefined();
+      expect(cache.get('c')).toBe('v3');
+      expect(cache.get('a')).toBe('v1-refreshed');
+      expect(cache.get('d')).toBe('v4');
+
+      // At t=1800 ms, 'c' (1800) and 'a' (1800) are both expired (expires <= now); 'd' (1900) is still live.
+      vi.advanceTimersByTime(900);
+      // get('c') deletes expired 'c' immediately.
+      expect(cache.get('c')).toBeUndefined();
+      expect(cache.size).toBe(2);
+
+      // set('e') sweeps expired head ('a') and stops at live 'd' without evicting 'd'.
+      cache.set('e', 'v5');
+      expect(cache.size).toBe(2);
+      expect(cache.get('a')).toBeUndefined();
+      expect(cache.get('d')).toBe('v4');
+      expect(cache.get('e')).toBe('v5');
+
+      cache.clear();
+      expect(cache.size).toBe(0);
+    });
+  });
+
+  describe('shared 55-second call deadline on chained requests (issue #92)', () => {
+    /** Headers never arrive; rejects only when the request signal aborts. */
+    function hangHeaders(init: RequestInit | undefined): Promise<Response> {
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    }
+
+    /** 200 whose body stream stalls with highWaterMark: 0 until the request signal aborts. */
+    function hangBody(init: RequestInit | undefined): Response {
+      return new Response(
+        new ReadableStream(
+          {
+            start(controller) {
+              init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+                once: true,
+              });
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { status: 200, headers: { 'Content-Type': 'application/geo+json' } },
+      );
+    }
+
+    /** Delay for `ms` while respecting abort, then return a JSON response. */
+    function delayedJson(
+      body: unknown,
+      ms: number,
+      init: RequestInit | undefined,
+      status = 200,
+    ): Promise<Response> {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(jsonResponse(body, status)), ms);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(init.signal?.reason);
+          },
+          { once: true },
+        );
+      });
+    }
+
+    /**
+     * Spend 35 s on a hop: two 10 s hung attempts (+ 2 s and 4 s backoffs = 26 s),
+     * then answer after 9 s on attempt 3.
+     */
+    function slowThirdAttempt(body: unknown) {
+      let attempt = 0;
+      return (init: RequestInit | undefined): Promise<Response> => {
+        attempt += 1;
+        if (attempt <= 2) return hangHeaders(init);
+        return delayedJson(body, 9_000, init);
+      };
+    }
+
+    /**
+     * Advance fake timers to the 55-second boundary (1 ms before, then the final 1 ms) and
+     * assert the promise settles right at 55 s as a Timeout carrying `expectedUrl`.
+     */
+    async function expectDeadlineTimeout(
+      promise: Promise<unknown>,
+      expectedUrl: string,
+    ): Promise<{ error: Error }> {
+      let settled = false;
+      const pending = promise.then(
+        (value) => {
+          settled = true;
+          return { value };
+        },
+        (error: unknown) => {
+          settled = true;
+          return { error };
+        },
+      );
+
+      await vi.advanceTimersByTimeAsync(54_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const outcome = await pending;
+      expect(settled).toBe(true);
+      expect(outcome).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: { timeoutMs: 55_000, url: expectedUrl },
+        },
+      });
+      return outcome as { error: Error };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      fakeTimeoutSignals();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it.each(['headers', 'body'] as const)(
+      'bounds getForecast without grid layers to 55 s when /forecast stalls on %s',
+      async (stallKind) => {
+        const pointsHop = slowThirdAttempt(pointsResponse);
+        let forecastAttempt = 0;
+        mockFetch.mockImplementation(async (input, init) => {
+          const url = String(input);
+          if (url.includes('/points/')) return pointsHop(init);
+          if (url === pointsResponse.properties.forecast) {
+            forecastAttempt += 1;
+            if (forecastAttempt === 1) return hangHeaders(init);
+            return stallKind === 'headers' ? hangHeaders(init) : hangBody(init);
+          }
+          throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        const outcome = await expectDeadlineTimeout(
+          service
+            .getNwsService()
+            .getForecast(47.6062, -122.3321, false, createMockContext({ tenantId: 'test' })),
+          pointsResponse.properties.forecast,
+        );
+        expect(outcome.error.message).toContain(pointsResponse.properties.forecast);
+      },
+    );
+
+    it('reclassifies mid-backoff deadline expiry as Timeout with the active hop URL', async () => {
+      const pointsHop = slowThirdAttempt(pointsResponse); // 35 s
+      let forecastAttempt = 0;
+      mockFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/points/')) return pointsHop(init);
+        if (url === pointsResponse.properties.forecast) {
+          forecastAttempt += 1;
+          // Attempt 1 hangs 10 s (45 s), 2 s backoff (47 s), attempt 2 answers 500 at 6 s (53 s),
+          // then 4 s backoff spans 53..57 s so the 55 s deadline fires mid-backoff.
+          if (forecastAttempt === 1) return hangHeaders(init);
+          return delayedJson(unexpectedProblem, 6_000, init, 500);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      await expectDeadlineTimeout(
+        service
+          .getNwsService()
+          .getForecast(47.6062, -122.3321, false, createMockContext({ tenantId: 'test' })),
+        pointsResponse.properties.forecast,
+      );
+      expect(forecastAttempt).toBe(2);
+    });
+
+    it.each(['uncached', 'cached'] as const)(
+      'bounds coordinate getObservation (%s /points) to 55 s with the observation hop URL',
+      async (cacheState) => {
+        const ctx = createMockContext({ tenantId: 'test' });
+        const nws = service.getNwsService();
+        if (cacheState === 'cached') {
+          mockFetch
+            .mockResolvedValueOnce(jsonResponse(pointsResponse))
+            .mockResolvedValueOnce(jsonResponse(forecastResponse));
+          await nws.getForecast(47.6062, -122.3321, false, ctx);
+          mockFetch.mockReset();
+        }
+
+        const pointsHop = slowThirdAttempt(pointsResponse); // 35 s when uncached
+        const stationsHop =
+          cacheState === 'cached'
+            ? slowThirdAttempt(stationsResponse) // 35 s
+            : (() => {
+                let attempt = 0;
+                return (init: RequestInit | undefined) => {
+                  attempt += 1;
+                  // 10 s timeout + 2 s backoff + 3 s on attempt 2 = 15 s (total 50 s)
+                  return attempt === 1
+                    ? hangHeaders(init)
+                    : delayedJson(stationsResponse, 3_000, init);
+                };
+              })();
+
+        const latestUrl = 'https://api.weather.gov/stations/KBFI/observations/latest';
+        mockFetch.mockImplementation(async (input, init) => {
+          const url = String(input);
+          if (url.includes('/points/')) return pointsHop(init);
+          if (url === pointsResponse.properties.observationStations) return stationsHop(init);
+          if (url === latestUrl) return hangHeaders(init);
+          throw new Error(`Unexpected URL: ${url}`);
+        });
+
+        await expectDeadlineTimeout(
+          nws.getObservation({ latitude: 47.6062, longitude: -122.3321 }, ctx),
+          latestUrl,
+        );
+      },
+    );
+
+    it('keeps genuine caller abort as RequestCancelled on chained coordinate getObservation', async () => {
+      const caller = new AbortController();
+      const pointsHop = slowThirdAttempt(pointsResponse);
+      mockFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/points/')) return pointsHop(init);
+        if (url === pointsResponse.properties.observationStations) return hangHeaders(init);
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const pending = service
+        .getNwsService()
+        .getObservation(
+          { latitude: 47.6062, longitude: -122.3321 },
+          createMockContext({ tenantId: 'test', signal: caller.signal }),
+        );
+      const assertion = expect(pending).rejects.toMatchObject({
+        code: JsonRpcErrorCode.RequestCancelled,
+      });
+
+      await vi.advanceTimersByTimeAsync(40_000);
+      caller.abort();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await assertion;
+    });
+
+    it('bounds findStations (/points -> /stations) to 55 s with the stations hop URL', async () => {
+      const pointsHop = slowThirdAttempt(pointsResponse);
+      mockFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url.includes('/points/')) return pointsHop(init);
+        if (url === pointsResponse.properties.observationStations) return hangHeaders(init);
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      await expectDeadlineTimeout(
+        service
+          .getNwsService()
+          .findStations(47.6062, -122.3321, createMockContext({ tenantId: 'test' })),
+        pointsResponse.properties.observationStations,
+      );
+    });
+
+    it('bounds getOfficeDiscussion (list -> /products/{id}) to 55 s with the product hop URL', async () => {
+      const listUrl = 'https://api.weather.gov/products/types/AFD/locations/SEW';
+      const productUrl = 'https://api.weather.gov/products/afd-latest-1';
+      const listHop = slowThirdAttempt({ '@graph': [{ id: 'afd-latest-1' }] });
+      mockFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === listUrl) return listHop(init);
+        if (url === productUrl) return hangHeaders(init);
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      await expectDeadlineTimeout(
+        service
+          .getNwsService()
+          .getOfficeDiscussion('SEW', 'AFD', createMockContext({ tenantId: 'test' })),
+        productUrl,
+      );
+    });
+
+    it('shares the call deadline across getOfficeDiscussion empty-list /offices/{office} probe', async () => {
+      fakeTimeoutSignals((ms) => (ms === 55_000 ? 4_000 : ms));
+      const listUrl = 'https://api.weather.gov/products/types/HWO/locations/SEW';
+      const officeUrl = 'https://api.weather.gov/offices/SEW';
+      mockFetch.mockImplementation(async (input, init) => {
+        const url = String(input);
+        if (url === listUrl) return jsonResponse({ '@graph': [] });
+        if (url === officeUrl) return hangHeaders(init);
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const pending = service
+        .getNwsService()
+        .getOfficeDiscussion('SEW', 'HWO', createMockContext({ tenantId: 'test' }))
+        .then(
+          (value) => ({ value }),
+          (error: unknown) => ({ error }),
+        );
+
+      await vi.advanceTimersByTimeAsync(4_000);
+      const outcome = await pending;
+      expect(outcome).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.Timeout,
+          data: { timeoutMs: 55_000, url: officeUrl },
+        },
+      });
     });
   });
 

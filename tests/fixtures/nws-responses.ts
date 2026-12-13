@@ -274,6 +274,183 @@ export const rainierGridResponse = {
 };
 
 /**
+ * Captured live Seattle (`SEW/125,68`, 2026-12-13) daily forecast trimmed to Monday and
+ * Tuesday, whose 12-hour periods straddle multiple `skyCover` and `windGust` intervals.
+ */
+export const seattleSkyCoverDailyResponse = {
+  properties: {
+    generatedAt: '2026-12-13T18:34:55+00:00',
+    updateTime: '2026-12-13T18:26:09+00:00',
+    elevation: { unitCode: 'wmoUnit:m', value: 73.152 },
+    periods: [
+      {
+        number: 3,
+        name: 'Monday',
+        startTime: '2026-12-14T06:00:00-08:00',
+        endTime: '2026-12-14T18:00:00-08:00',
+        isDaytime: true,
+        temperature: 52,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 100 },
+        windSpeed: '14 mph',
+        windDirection: 'S',
+        shortForecast: 'Light Rain',
+        detailedForecast:
+          'Rain. Cloudy, with a high near 52. South wind around 14 mph, with gusts as high as 25 mph. Chance of precipitation is 100%.',
+      },
+      {
+        number: 5,
+        name: 'Tuesday',
+        startTime: '2026-12-15T06:00:00-08:00',
+        endTime: '2026-12-15T18:00:00-08:00',
+        isDaytime: true,
+        temperature: 49,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 10 },
+        windSpeed: '2 to 7 mph',
+        windDirection: 'SSW',
+        shortForecast: 'Mostly Sunny',
+        detailedForecast: 'Mostly sunny, with a high near 49. South southwest wind 2 to 7 mph.',
+      },
+    ],
+  },
+};
+
+/**
+ * Captured live Seattle (`SEW/125,68`, 2026-12-13) hourly forecast trimmed to its first
+ * three hours (11:00–14:00 PST, i.e. 19:00Z–22:00Z).
+ */
+export const seattleSkyCoverHourlyResponse = {
+  properties: {
+    generatedAt: '2026-12-13T19:31:38+00:00',
+    updateTime: '2026-12-13T18:26:09+00:00',
+    elevation: { unitCode: 'wmoUnit:m', value: 73.152 },
+    periods: [
+      {
+        number: 1,
+        name: '',
+        startTime: '2026-12-13T11:00:00-08:00',
+        endTime: '2026-12-13T12:00:00-08:00',
+        isDaytime: true,
+        temperature: 47,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 56 },
+        dewpoint: { unitCode: 'wmoUnit:degC', value: 7.222222222222222 },
+        relativeHumidity: { unitCode: 'wmoUnit:percent', value: 94 },
+        windSpeed: '6 mph',
+        windDirection: 'S',
+        shortForecast: 'Light Rain Likely',
+        detailedForecast: '',
+      },
+      {
+        number: 2,
+        name: '',
+        startTime: '2026-12-13T12:00:00-08:00',
+        endTime: '2026-12-13T13:00:00-08:00',
+        isDaytime: true,
+        temperature: 47,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 78 },
+        dewpoint: { unitCode: 'wmoUnit:degC', value: 7.222222222222222 },
+        relativeHumidity: { unitCode: 'wmoUnit:percent', value: 94 },
+        windSpeed: '5 mph',
+        windDirection: 'S',
+        shortForecast: 'Light Rain',
+        detailedForecast: '',
+      },
+      {
+        number: 3,
+        name: '',
+        startTime: '2026-12-13T13:00:00-08:00',
+        endTime: '2026-12-13T14:00:00-08:00',
+        isDaytime: true,
+        temperature: 47,
+        temperatureUnit: 'F',
+        probabilityOfPrecipitation: { unitCode: 'wmoUnit:percent', value: 83 },
+        dewpoint: { unitCode: 'wmoUnit:degC', value: 7.777777777777778 },
+        relativeHumidity: { unitCode: 'wmoUnit:percent', value: 95 },
+        windSpeed: '5 mph',
+        windDirection: 'S',
+        shortForecast: 'Light Rain',
+        detailedForecast: '',
+      },
+    ],
+  },
+};
+
+/**
+ * Captured live Seattle grid (`/gridpoints/SEW/125,68`, 2026-12-13), trimmed to the
+ * `skyCover`, `windGust`, and precipitation amount intervals covering
+ * `seattleSkyCoverHourlyResponse` and `seattleSkyCoverDailyResponse`.
+ */
+export const seattleSkyCoverGridResponse = {
+  properties: {
+    updateTime: '2026-12-13T18:26:09+00:00',
+    elevation: { unitCode: 'wmoUnit:m', value: 73.152 },
+    skyCover: {
+      uom: 'wmoUnit:percent',
+      values: [
+        { validTime: '2026-12-13T18:00:00+00:00/PT1H', value: 91 },
+        { validTime: '2026-12-13T19:00:00+00:00/PT1H', value: 90 },
+        { validTime: '2026-12-13T20:00:00+00:00/PT1H', value: 88 },
+        { validTime: '2026-12-13T21:00:00+00:00/PT1H', value: 89 },
+        { validTime: '2026-12-14T11:00:00+00:00/PT1H', value: 91 },
+        { validTime: '2026-12-14T12:00:00+00:00/PT3H', value: 92 },
+        { validTime: '2026-12-14T15:00:00+00:00/PT3H', value: 93 },
+        { validTime: '2026-12-14T18:00:00+00:00/PT3H', value: 94 },
+        { validTime: '2026-12-14T21:00:00+00:00/PT3H', value: 90 },
+        { validTime: '2026-12-15T00:00:00+00:00/PT6H', value: 100 },
+        { validTime: '2026-12-15T06:00:00+00:00/PT6H', value: 81 },
+        { validTime: '2026-12-15T12:00:00+00:00/PT3H', value: 56 },
+        { validTime: '2026-12-15T15:00:00+00:00/PT3H', value: 35 },
+        { validTime: '2026-12-15T18:00:00+00:00/PT3H', value: 24 },
+        { validTime: '2026-12-15T21:00:00+00:00/PT3H', value: 26 },
+        { validTime: '2026-12-16T00:00:00+00:00/PT3H', value: 30 },
+      ],
+    },
+    windGust: {
+      uom: 'wmoUnit:km_h-1',
+      values: [
+        { validTime: '2026-12-13T18:00:00+00:00/PT1H', value: 14.816 },
+        { validTime: '2026-12-13T19:00:00+00:00/PT1H', value: 16.668 },
+        { validTime: '2026-12-13T20:00:00+00:00/PT1H', value: 14.816 },
+        { validTime: '2026-12-13T21:00:00+00:00/PT2H', value: 12.964 },
+        { validTime: '2026-12-14T12:00:00+00:00/PT9H', value: 35.188 },
+        { validTime: '2026-12-14T21:00:00+00:00/PT3H', value: 37.04 },
+        { validTime: '2026-12-15T00:00:00+00:00/PT3H', value: 40.744 },
+        { validTime: '2026-12-15T12:00:00+00:00/PT3H', value: 18.52 },
+        { validTime: '2026-12-15T15:00:00+00:00/PT3H', value: 16.668 },
+        { validTime: '2026-12-15T18:00:00+00:00/PT3H', value: 18.52 },
+        { validTime: '2026-12-15T21:00:00+00:00/PT3H', value: 11.112 },
+        { validTime: '2026-12-16T00:00:00+00:00/PT3H', value: 7.408 },
+      ],
+    },
+    quantitativePrecipitation: {
+      uom: 'wmoUnit:mm',
+      values: [
+        { validTime: '2026-12-13T12:00:00+00:00/PT6H', value: 0.254 },
+        { validTime: '2026-12-13T18:00:00+00:00/PT6H', value: 3.302 },
+        { validTime: '2026-12-14T00:00:00+00:00/PT6H', value: 0.254 },
+      ],
+    },
+    snowfallAmount: {
+      uom: 'wmoUnit:mm',
+      values: [
+        { validTime: '2026-12-13T12:00:00+00:00/PT6H', value: 0 },
+        { validTime: '2026-12-13T18:00:00+00:00/PT6H', value: 0 },
+      ],
+    },
+    iceAccumulation: {
+      uom: 'wmoUnit:mm',
+      values: [
+        { validTime: '2026-12-13T12:00:00+00:00/PT6H', value: 0 },
+        { validTime: '2026-12-13T18:00:00+00:00/PT6H', value: 0 },
+      ],
+    },
+  },
+};
+
+/**
  * Seattle's `/points` with the `relativeLocation` distance and bearing NWS sends for a
  * point inside the named place (captured 2026-11-27): both 0.
  */
@@ -2330,5 +2507,160 @@ export const pzz135ZoneForecastResponse = {
           'NE wind around 5 kt, backing to N in the afternoon. Waves around 2 ft or less. Patchy dense fog in the morning.',
       },
     ],
+  },
+};
+
+/** Real captured storm-based Flood Warning ID with a 21-vertex Polygon geometry (issue #95). */
+export const FLOOD_WARNING_POLYGON_ALERT_ID =
+  'urn:oid:2.49.0.1.840.0.23a89916d514aed952596ed3b2a62e00704955c0.001.1';
+
+/** Real captured `/alerts/{id}` Flood Warning feature (Maricopa, AZ, 2026-12-13) with Polygon geometry. */
+export const floodWarningPolygonAlertFeature = {
+  id: `https://api.weather.gov/alerts/${FLOOD_WARNING_POLYGON_ALERT_ID}`,
+  type: 'Feature',
+  geometry: {
+    type: 'Polygon' as const,
+    coordinates: [
+      [
+        [-112.26, 33.39],
+        [-112.35, 33.39],
+        [-112.4, 33.41],
+        [-112.55, 33.37],
+        [-112.79, 33.32],
+        [-112.78, 33.21],
+        [-112.74, 33.18],
+        [-112.71, 33.05],
+        [-112.77, 33.03],
+        [-112.85, 33.06],
+        [-113.01, 33.08],
+        [-113.03, 33.06],
+        [-112.98, 33.02],
+        [-112.74, 32.97],
+        [-112.67, 33],
+        [-112.69, 33.2],
+        [-112.75, 33.23],
+        [-112.74, 33.3],
+        [-112.38, 33.37],
+        [-112.26, 33.38],
+        [-112.26, 33.39],
+      ],
+    ],
+  },
+  properties: {
+    id: FLOOD_WARNING_POLYGON_ALERT_ID,
+    areaDesc: 'Maricopa, AZ',
+    affectedZones: ['https://api.weather.gov/zones/county/AZC013'],
+    references: [
+      capReference(
+        'urn:oid:2.49.0.1.840.0.d4b9b70bf170b0dc4ef11ba143e1dca6b3f64c42.001.1',
+        '2026-12-10T10:33:00-07:00',
+      ),
+    ],
+    sent: '2026-12-12T08:17:00-07:00',
+    effective: '2026-12-12T08:17:00-07:00',
+    onset: '2026-12-12T08:17:00-07:00',
+    expires: '2026-12-14T11:00:00-07:00',
+    ends: '2026-12-14T11:00:00-07:00',
+    status: 'Actual',
+    messageType: 'Update',
+    severity: 'Severe',
+    certainty: 'Likely',
+    urgency: 'Expected',
+    event: 'Flood Warning',
+    senderName: 'NWS Phoenix AZ',
+    headline:
+      'Flood Warning issued December 12 at 8:17AM MST until December 14 at 11:00AM MST by NWS Phoenix AZ',
+    description:
+      '* WHAT...Flooding caused by upstream dam release continues.\n\n* WHERE...Maricopa County in south central Arizona...',
+    instruction:
+      "Turn around, don't drown when encountering flooded roads. Most flood deaths occur in vehicles.",
+    parameters: {
+      WMOidentifier: ['WGUS45 KPSR 121517'],
+      NWSheadline: [
+        'FLOOD WARNING FOR THE UPSTREAM RELEASE OF GRANITE REEF DAM ON THE SALT AND GILA RIVERS NOW IN EFFECT UNTIL 11 AM MST MONDAY',
+      ],
+      VTEC: ['/O.EXT.KPSR.FA.W.0056.000000T0000Z-261214T1800Z/'],
+    },
+  },
+};
+
+/** Real captured zone-based Severe Thunderstorm Watch ID with `geometry: null` (issue #95). */
+export const THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID =
+  'urn:oid:2.49.0.1.840.0.7dbed0b703e30b0107c619963ab8b69388f8673a.001.1';
+
+/** Real captured `/alerts/{id}` Severe Thunderstorm Watch feature (2026-12-13) with `geometry: null`. */
+export const thunderstormWatchNullGeometryAlertFeature = {
+  id: `https://api.weather.gov/alerts/${THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID}`,
+  type: 'Feature',
+  geometry: null,
+  properties: {
+    id: THUNDERSTORM_WATCH_NULL_GEOM_ALERT_ID,
+    areaDesc: 'Angelina, TX; Sabine, TX; San Augustine, TX',
+    affectedZones: [
+      'https://api.weather.gov/zones/county/TXC005',
+      'https://api.weather.gov/zones/county/TXC403',
+      'https://api.weather.gov/zones/county/TXC405',
+    ],
+    references: [],
+    sent: '2026-12-13T14:02:00-06:00',
+    effective: '2026-12-13T14:02:00-06:00',
+    onset: '2026-12-13T14:02:00-06:00',
+    expires: '2026-12-13T21:00:00-06:00',
+    ends: '2026-12-13T21:00:00-06:00',
+    status: 'Actual',
+    messageType: 'Alert',
+    severity: 'Severe',
+    certainty: 'Possible',
+    urgency: 'Future',
+    event: 'Severe Thunderstorm Watch',
+    senderName: 'NWS Shreveport LA',
+    headline:
+      'Severe Thunderstorm Watch issued December 13 at 2:02PM CST until December 13 at 9:00PM CST by NWS Shreveport LA',
+    description:
+      'THE NATIONAL WEATHER SERVICE HAS ISSUED SEVERE THUNDERSTORM WATCH 725 IN EFFECT UNTIL 9 PM CST THIS EVENING.',
+    instruction: null,
+    parameters: {
+      WMOidentifier: ['WWUS64 KSHV 132002'],
+      VTEC: ['/O.NEW.KSHV.SV.A.0725.261213T2002Z-261214T0300Z/'],
+    },
+  },
+};
+
+/** Alert feature with a two-part GeoJSON MultiPolygon footprint (issue #95). */
+export const MULTI_POLYGON_ALERT_ID =
+  'urn:oid:2.49.0.1.840.0.1111111111111111111111111111111111111111.001.1';
+
+export const multiPolygonAlertFeature = {
+  id: `https://api.weather.gov/alerts/${MULTI_POLYGON_ALERT_ID}`,
+  type: 'Feature',
+  geometry: {
+    type: 'MultiPolygon' as const,
+    coordinates: [
+      [
+        [
+          [-122.4, 47.5],
+          [-122.3, 47.5],
+          [-122.3, 47.6],
+          [-122.4, 47.6],
+          [-122.4, 47.5],
+        ],
+      ],
+      [
+        [
+          [-122.2, 47.4],
+          [-122.1, 47.4],
+          [-122.1, 47.5],
+          [-122.2, 47.5],
+          [-122.2, 47.4],
+        ],
+      ],
+    ],
+  },
+  properties: {
+    ...floodWarningPolygonAlertFeature.properties,
+    id: MULTI_POLYGON_ALERT_ID,
+    event: 'Special Marine Warning',
+    areaDesc: 'Puget Sound, WA',
+    affectedZones: ['https://api.weather.gov/zones/forecast/PZZ135'],
   },
 };

@@ -586,7 +586,7 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
         tool: 'nws_search_alerts',
         args: { zone: 'QQZ123' },
         reason: 'invalid_zone',
-        hint: 'WAZ558',
+        hint: 'WAZ315',
       },
       {
         id: 'alerts-mutually-exclusive',
@@ -1013,14 +1013,17 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
     }
   });
 
-  it('returns zone_forecast_unavailable with a point inside the zone over HTTP (issues #40, #42)', async () => {
+  it('returns zone_forecast_unavailable with the ZFP call and a point inside the zone over HTTP (issues #40, #42, #100)', async () => {
     const mockFetch = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const url = String(input);
       if (url === 'https://api.weather.gov/zones/forecast/PRZ001/forecast') {
         return jsonResponse(notFoundProblem, 404);
       }
       if (url === 'https://api.weather.gov/zones/forecast/PRZ001') {
-        return jsonResponse(multiPolygonZoneRecordResponse);
+        return jsonResponse({
+          ...multiPolygonZoneRecordResponse,
+          properties: { ...multiPolygonZoneRecordResponse.properties, gridIdentifier: 'SJU' },
+        });
       }
       throw new Error(`Unexpected upstream URL: ${url}`);
     });
@@ -1052,9 +1055,7 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
               latitude: 66,
               longitude: -159,
               recovery: {
-                hint: expect.stringContaining(
-                  'nws_get_forecast with latitude 66 and longitude -159',
-                ),
+                hint: 'Call nws_get_office_discussion with sections ["PRZ001"] and office "PR" with product_type "ZFP". The zone\'s text forecast is usually a segment of its office\'s Zone Forecast Product. Or call nws_get_forecast with latitude 66 and longitude -159, a point inside PRZ001, for its point forecast, which NWS usually serves.',
               },
             },
           },
@@ -1062,7 +1063,10 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
       });
       const text = contentText(result);
       expect(text).toContain('(66, -159) is a point inside the zone.');
-      expect(text).toContain('Recovery: Call nws_get_forecast with latitude 66 and longitude -159');
+      expect(text).toContain(
+        'Recovery: Call nws_get_office_discussion with sections `["PRZ001"]` and office "PR" with product_type "ZFP".',
+      );
+      expect(text).toContain('Or call nws_get_forecast with latitude 66 and longitude -159');
       expect(text).toContain('reason zone_forecast_unavailable');
       expect(mockFetch).toHaveBeenCalledTimes(2);
     } finally {

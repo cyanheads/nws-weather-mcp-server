@@ -3,6 +3,7 @@
  * @module tests/tools/format-utils
  */
 
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { describe, expect, it } from 'vitest';
 import {
   cToF,
@@ -151,16 +152,16 @@ describe('formatTimestamp', () => {
     it('renders the whole wall-clock line in the offset it was sent with', () => {
       // ICU joins the date and time with ", " on Node and " at " on Bun.
       expect(formatTimestamp('2026-04-19T15:00:00-04:00')).toMatch(
-        /^Sun, Apr 19(,| at) 3:00 PM UTC-04:00$/,
+        /^Sun, Apr 19(,| at) 3:00 PM UTC-04:00 \(2026-04-19T15:00:00-04:00\)$/,
       );
       expect(formatTimestamp('2026-11-11T00:22:00-06:00')).toMatch(
-        /^Wed, Nov 11(,| at) 12:22 AM UTC-06:00$/,
+        /^Wed, Nov 11(,| at) 12:22 AM UTC-06:00 \(2026-11-11T00:22:00-06:00\)$/,
       );
       expect(formatTimestamp('2026-12-31T23:59:59.5Z')).toMatch(
-        /^Thu, Dec 31(,| at) 11:59 PM UTC$/,
+        /^Thu, Dec 31(,| at) 11:59 PM UTC \(2026-12-31T23:59:59\.5Z\)$/,
       );
       expect(formatTimestamp('2026-07-04T12:05:00+05:30')).toMatch(
-        /^Sat, Jul 4(,| at) 12:05 PM UTC\+05:30$/,
+        /^Sat, Jul 4(,| at) 12:05 PM UTC\+05:30 \(2026-07-04T12:05:00\+05:30\)$/,
       );
     });
 
@@ -169,6 +170,50 @@ describe('formatTimestamp', () => {
       const baseline = formatTimestamp(iso);
       expect(formatTimestamp(iso, undefined)).toBe(baseline);
       expect(formatTimestamp(iso, null)).toBe(baseline);
+    });
+  });
+
+  describe('the exact value after the local time (issue #99)', () => {
+    it.each([
+      [
+        'seconds and a zone that moves the day',
+        '2026-12-15T01:53:32+00:00',
+        'America/New_York',
+        /^Mon, Dec 14(,| at) 8:53\sPM EST \(2026-12-15T01:53:32\+00:00\)$/,
+      ],
+      [
+        'a year the local time leaves out',
+        '2027-01-01T07:30:00Z',
+        'America/Los_Angeles',
+        /^Thu, Dec 31(,| at) 11:30\sPM PST \(2027-01-01T07:30:00Z\)$/,
+      ],
+      [
+        'fractional seconds',
+        '2026-04-19T15:00:00.123Z',
+        'America/Denver',
+        /^Sun, Apr 19(,| at) 9:00\sAM MDT \(2026-04-19T15:00:00\.123Z\)$/,
+      ],
+    ])('keeps %s', (_label, iso, timeZone, rendered) => {
+      expect(formatTimestamp(iso, timeZone)).toMatch(rendered);
+    });
+
+    it('is plain text: a parseable value that holds markup comes back unescaped, for the call site to escape once', () => {
+      // `Date` ignores parenthesized text, so a value that parses can still hold markup.
+      const value = '2026-12-15 (x [a](b) <i>)';
+      expect(formatTimestamp(value, 'America/New_York').endsWith(` (${value})`)).toBe(true);
+      expect(formatTimestamp(value)).toBe(value);
+    });
+
+    it.each([
+      ['America/New_York'],
+      ['America/St_Johns'],
+      ['Pacific/Guam'],
+      ['Pacific/Pago_Pago'],
+      [undefined],
+    ])('reads the same after inline escaping in zone %s', (timeZone) => {
+      const rendered = formatTimestamp('2026-12-15T01:53:32+00:00', timeZone);
+      expect(rendered).toContain(' (2026-12-15T01:53:32+00:00)');
+      expect(escapeMarkdownInline(rendered)).toBe(rendered);
     });
   });
 

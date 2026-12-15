@@ -229,7 +229,9 @@ describe('nws_get_alert', () => {
       olderId,
       'urn:oid:2.49.0.1.840.0.478df6166ade7585f4aed605340188fa5f655ff1.002.1',
     ]);
-    expect(textOf(superseded)).toMatch(/\*\*Message sent:\*\* Fri, Oct 16.* 1:14 AM CDT \|/);
+    expect(textOf(superseded)).toMatch(
+      /\*\*Message sent:\*\* Fri, Oct 16.* 1:14\sAM CDT \(2026-10-16T01:14:00-05:00\) \|/,
+    );
 
     // The chain ends where NWS retention does.
     const aged = await runToolContract(tools.getAlertTool, {
@@ -331,6 +333,97 @@ describe('nws_get_alert', () => {
     expect(text).not.toContain('**Hazard ends:**');
     expect(text).not.toContain('**Supersedes:**');
     expect(text).not.toContain('null');
+  });
+
+  describe('alert times in the text (issue #99)', () => {
+    type Times = {
+      sent: string;
+      effective: string;
+      onset: string | null;
+      ends: string | null;
+      expires: string | null;
+      references: { sent: string }[];
+    };
+
+    /** The one alert `feature` holds and the text it renders to, from each alert tool. */
+    async function onBothTools(feature: { properties: { id: string; status: string } }) {
+      const { id, status } = feature.properties;
+      http.route(
+        route(`${API}/alerts/${id}`, feature),
+        route(`${API}/alerts/active?status=${status.toLowerCase()}`, { features: [feature] }),
+      );
+      const fetched = await runToolContract(tools.getAlertTool, { alert_id: id });
+      const searched = await runToolContract(tools.searchAlertsTool, {
+        status: status as 'Actual' | 'Test',
+      });
+      return [
+        {
+          alert: (fetched.structuredContent as { alert: Times }).alert,
+          text: textOf(fetched),
+        },
+        {
+          alert: (searched.structuredContent as { alerts: Times[] }).alerts[0]!,
+          text: textOf(searched),
+        },
+      ];
+    }
+
+    it('carries a heartbeat’s sent and effective to the second, after the local time', async () => {
+      for (const { alert, text } of await onBothTools(keepaliveAlertFeature)) {
+        expect(alert.sent).toBe('2026-10-16T13:35:14+00:00');
+        // ICU joins the date and time with ", " on Node and " at " on Bun.
+        expect(text).toMatch(
+          /^\*\*Message sent:\*\* Fri, Oct 16(,| at) 9:35\sAM EDT \(2026-10-16T13:35:14\+00:00\) \| \*\*Message effective:\*\* Fri, Oct 16(,| at) 9:35\sAM EDT \(2026-10-16T13:35:14\+00:00\)$/m,
+        );
+        expect(text).toMatch(
+          /^\*\*Message valid until:\*\* Fri, Oct 16(,| at) 9:45\sAM EDT \(2026-10-16T13:45:14\+00:00\)$/m,
+        );
+      }
+    });
+
+    it('carries every time of an alert, each superseded message’s included', async () => {
+      for (const { alert, text } of await onBothTools(currentAlertFeature)) {
+        expect(alert.references.length).toBeGreaterThan(0);
+        for (const [label, value] of [
+          ['**Hazard onset:**', alert.onset],
+          ['**Hazard ends:**', alert.ends],
+          ['**Message valid until:**', alert.expires],
+          ['**Message sent:**', alert.sent],
+          ['**Message effective:**', alert.effective],
+          ...alert.references.map((prior) => ['(sent', prior.sent] as const),
+        ] as const) {
+          expect(value).toEqual(expect.any(String));
+          const labelled = text.slice(text.indexOf(label)).split('\n', 1)[0];
+          expect(labelled).toContain(` (${value})`);
+        }
+      }
+    });
+
+    it('renders a time NWS sent with markup in it as literal text, escaped once', async () => {
+      // `Date` ignores parenthesized text, so this parses as an ordinary date.
+      const hostile = '2026-12-15 (x [a](b) <i>)';
+      const literal = '(2026-12-15 (x \\[a\\](b) \\<i>))';
+      const { properties } = currentAlertFeature;
+      const feature = {
+        ...currentAlertFeature,
+        properties: {
+          ...properties,
+          // `sent` is the one time held to ISO 8601 before an alert is served.
+          onset: hostile,
+          ends: hostile,
+          expires: hostile,
+          effective: hostile,
+          references: [{ ...properties.references[0], sent: hostile }],
+        },
+      };
+
+      for (const { alert, text } of await onBothTools(feature)) {
+        expect(alert).toMatchObject({ effective: hostile, references: [{ sent: hostile }] });
+        expect(text.split(literal)).toHaveLength(6);
+        expect(text).not.toContain('[a](b)');
+        expect(text).not.toContain(' <i>');
+      }
+    });
   });
 
   it('names nws_get_alert on the search tool’s id and references fields', () => {

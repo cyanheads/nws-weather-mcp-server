@@ -208,6 +208,43 @@ describe('NwsService extended', () => {
         },
       );
 
+      it.each([
+        ['AER', 'AFD'],
+        ['ALU', 'AFD'],
+        ['AER', 'HWO'],
+        ['ALU', 'SPS'],
+        ['AER', 'FWF'],
+        ['ALU', 'FWF'],
+      ])(
+        'names Anchorage\'s office code on an empty %s %s, not the nws_get_forecast "office" field the grid code came from (issue #103)',
+        async (office, productType) => {
+          // NWS has no /offices record for a forecast grid.
+          mockFetch.mockImplementation(async (input) =>
+            new URL(String(input)).pathname.startsWith('/offices/')
+              ? jsonResponse({}, 404)
+              : jsonResponse({ '@graph': [] }),
+          );
+
+          const error = (await service
+            .getNwsService()
+            .getOfficeDiscussion(office, productType, createMockContext({ tenantId: 'test' }))
+            .catch((e: unknown) => e)) as { message: string; data: Record<string, unknown> };
+
+          expect(error).toMatchObject({
+            code: JsonRpcErrorCode.NotFound,
+            data: { reason: 'no_products', office, productType },
+          });
+          expect(error.message).toBe(
+            `No ${productType} is on file under location code "${office}", which is one of Anchorage's forecast grids, not an office code. Anchorage's own office code is "AFC".`,
+          );
+          expect((error.data.recovery as { hint: string }).hint).toBe(
+            productType === 'FWF'
+              ? 'Anchorage has no FWF on file: for fire weather alerts, call nws_search_alerts with the fire zone code as zone. For the forecast discussion, retry with office "AFC" and product_type "AFD".'
+              : 'For the forecast discussion, retry with office "AFC" and product_type "AFD".',
+          );
+        },
+      );
+
       it('says an office with no FWF on file issues none, naming no alternate location code (issue #67)', async () => {
         routeEmptyList('AFC', 'FWF');
         const ctx = createMockContext({ tenantId: 'test' });
@@ -514,7 +551,7 @@ describe('NwsService extended', () => {
       expect(result.isError).toBe(true);
       expect(error.data?.reason).toBe('zone_not_found');
       expect(error.message).toBe(
-        'Zone "WYZ281" is not an NWS forecast zone. Provide a forecast zone code (e.g., "WAZ315"). Forecast zone codes are returned by nws_get_forecast (the "forecastZone" field), nws_find_stations (the "forecastZone" column), and nws_search_alerts as "affectedZones" entries with type "forecast" — county zones have no text forecast product. A fire zone from an alert has its forecast in a segment of the office\'s Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the alert\'s "office" field, product_type "FWF", and sections set to the zone code.',
+        'Zone "WYZ281" is not an NWS forecast zone. Provide a forecast zone code (e.g., "WAZ315"). Forecast zone codes are returned by nws_get_forecast (the "forecastZone" field), nws_find_stations (the "forecastZone" column), and nws_search_alerts as "affectedZones" entries with type "forecast" — county zones have no text forecast product. A fire zone, from an alert or the "fireWeatherZone" field of nws_get_forecast, has its forecast in a segment of the office\'s Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the "office" field that came with the code, product_type "FWF", and sections set to the zone code.',
       );
     });
 

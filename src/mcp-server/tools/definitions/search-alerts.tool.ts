@@ -11,7 +11,7 @@ import { withCallDeadline } from '@/services/nws/call-deadline.js';
 import { type AlertSearchResult, getNwsService } from '@/services/nws/nws-service.js';
 import type { Alert } from '@/services/nws/types.js';
 import { alertMarkdownLines, alertOutputSchema, toAlertOutput } from '../alert-output.js';
-import { DATE_TIME_INPUT_PATTERN, parseDateTime } from '../date-time.js';
+import { DATE_TIME_INPUT_PATTERN, parseDateTime, utcDateTime } from '../date-time.js';
 import {
   clampPageLimit,
   composeNotice,
@@ -19,6 +19,7 @@ import {
   type PageLimit,
   pageLimitInput,
 } from '../page-limit.js';
+import { checkRetention } from '../retention.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
 /** NWS's ceiling on an `/alerts` request's `limit`; a larger one is a 400. */
@@ -46,18 +47,27 @@ const DEFAULT_ALERTS = 25;
 const MAX_CARRIED_IDS = MAX_UPSTREAM_LIMIT - 2;
 
 /**
- * NWS keeps alert messages for a rolling 7 days. Its purge runs a few minutes behind
- * that mark, so `/alerts` can still serve a message sent just before it.
- */
-const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
  * Filters that scope the search geographically. NWS rejects any pairing of these
  * with a 400 — including region_type with region, which are incompatible with
- * each other as well as with area/point/zone — so one mutual-exclusion check
- * over the whole set covers every combination.
+ * each other as well as with area/point/zone — and takes `area` and `areas`, like
+ * `zone` and `zones`, in one parameter, so one mutual-exclusion check over the
+ * whole set covers every combination.
  */
-const LOCATION_FILTER_FIELDS = ['area', 'point', 'zone', 'region_type', 'region'] as const;
+const LOCATION_FILTER_FIELDS = [
+  'area',
+  'areas',
+  'point',
+  'zone',
+  'zones',
+  'region_type',
+  'region',
+] as const;
+
+/**
+ * The most zone codes one search takes: the longest list verified against NWS, sent
+ * as one request of about 3,600 URL characters. NWS answers 900 with an HTTP 500.
+ */
+const MAX_ZONES = 400;
 
 /** NWS marine region groups from the upstream MarineRegionCode enumeration. */
 const MARINE_REGIONS = ['AL', 'AT', 'GL', 'GM', 'PA', 'PI'] as const;
@@ -73,17 +83,18 @@ const NWS_POINT_PATTERN = /^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/;
 
 /**
  * Shape NWS enforces on the /alerts/active `zone` filter: a 2-letter area prefix,
- * a C (county) or Z (forecast) infix, and exactly 3 digits. The prefix is checked
- * against VALID_AREA_CODES rather than a bare [A-Z]{2} wildcard — that set is
+ * a C (county) or Z (forecast or fire) infix, and exactly 3 digits. The prefix is
+ * checked against VALID_AREA_CODES rather than a bare [A-Z]{2} wildcard — that set is
  * character-for-character the enumeration in NWS's own zone-code pattern, and
  * "QQZ123" satisfies the wildcard while still leaking a raw upstream 400 (issue #20).
  * A real prefix with no matching zone ("WAZ999") stays valid here: NWS answers it
- * with a clean zero-result search.
+ * as it answers a quiet zone, and `searchCheckingZones` tells the two apart.
  */
 const NWS_ZONE_PATTERN = /^([A-Z]{2})[CZ]\d{3}$/;
 
 /**
- * Shapes advertised as JSON Schema `pattern`s on area, point, and zone (issue #54).
+ * Shapes advertised as JSON Schema `pattern`s on area, point, and zone, and on each
+ * entry of areas and zones (issue #54).
  * A validating client applies a pattern to the raw value, so each admits every form
  * the handler accepts before it normalizes: any case, surrounding whitespace, a blank
  * or whitespace-only value (unset), and for point whitespace anywhere, which the
@@ -98,6 +109,10 @@ export const AREA_INPUT_PATTERN = /^\s*(?:[A-Za-z]{2}\s*)?$/;
 export const POINT_INPUT_PATTERN =
   /^\s*(?:(?:-\s*)?\d(?:\s*\d)*(?:\s*\.\s*\d(?:\s*\d)*)?\s*,\s*(?:-\s*)?\d(?:\s*\d)*(?:\s*\.\s*\d(?:\s*\d)*)?\s*)?$/;
 export const ZONE_INPUT_PATTERN = /^\s*(?:[A-Za-z]{2}[CcZz]\d{3}\s*)?$/;
+
+/** Where the codes `zone` and `zones` take come from, for the messages that refuse or question one. */
+const ZONE_CODE_SOURCES =
+  'Zone codes come from forecastZone, county, or fireWeatherZone in the nws_get_forecast location, forecastZone or county in nws_find_stations, or affectedZones in an alert.';
 
 /** Valid area codes: US states, DC, territories, and marine areas. */
 const VALID_AREA_CODES = new Set([
@@ -190,8 +205,10 @@ const NATIONAL_SEARCH = 'national (no filters)';
 function describeFilters(filters: SearchFilters): string {
   const parts: string[] = [];
   if (filters.area) parts.push(`area=${filters.area}`);
+  if (filters.areas) parts.push(`areas=${filters.areas.join(', ')}`);
   if (filters.point) parts.push(`point=${filters.point}`);
   if (filters.zone) parts.push(`zone=${filters.zone}`);
+  if (filters.zones) parts.push(`zones=${filters.zones.join(', ')}`);
   if (filters.region_type) parts.push(`region_type=${filters.region_type}`);
   if (filters.region) parts.push(`region=${filters.region.join(', ')}`);
   if (filters.event) parts.push(`event=${filters.event.join(', ')}`);
@@ -219,6 +236,12 @@ function normalizeEventFilter(events: string[] | undefined): string[] | undefine
   return nonEmpty(events?.map((event) => event.trim()).filter((event) => event.length > 0));
 }
 
+/** Trim and upper-case a list of codes, dropping blanks and repeats; a list left empty is unset. */
+function normalizeCodes(codes: string[] | undefined): string[] | undefined {
+  const normalized = codes?.map((code) => code.trim().toUpperCase()).filter((code) => code);
+  return nonEmpty([...new Set(normalized)]);
+}
+
 /**
  * A blank date-time is unset; one that parses takes its canonical spelling, the
  * form sent upstream and carried in a cursor; any other stays as sent, for the
@@ -239,8 +262,10 @@ function normalizeDateTime(value: string | undefined): string | undefined {
 function normalizeFilters(filters: SearchFilters): SearchFilters {
   return {
     area: unsetIfBlank(filters.area)?.toUpperCase(),
+    areas: normalizeCodes(filters.areas),
     point: unsetIfBlank(filters.point)?.replace(/\s+/g, ''),
     zone: unsetIfBlank(filters.zone)?.toUpperCase(),
+    zones: normalizeCodes(filters.zones),
     region_type: filters.region_type,
     region: nonEmpty(filters.region),
     event: normalizeEventFilter(filters.event),
@@ -274,6 +299,26 @@ function isValidZone(zone: string): boolean {
   return areaPrefix !== undefined && VALID_AREA_CODES.has(areaPrefix);
 }
 
+/** The codes a pair of location filters, the single-code one and its list, searches. */
+function searchedCodes(code: string | undefined, codes: string[] | undefined): string[] {
+  return codes ?? (code === undefined ? [] : [code]);
+}
+
+/** Refused codes as an error names them. */
+function quotedList(codes: readonly string[]): string {
+  return codes.map((code) => `"${code}"`).join(', ');
+}
+
+/** The normalized `area` or `areas` codes NWS has no state, territory, or marine area for. */
+function invalidAreas({ area, areas }: SearchFilters): string[] {
+  return searchedCodes(area, areas).filter((code) => !VALID_AREA_CODES.has(code));
+}
+
+/** The normalized `zone` or `zones` codes NWS would refuse. */
+function invalidZones({ zone, zones }: SearchFilters): string[] {
+  return searchedCodes(zone, zones).filter((code) => !isValidZone(code));
+}
+
 /** Whether a search covers an issuance window (`/alerts`) rather than the active alerts. */
 function isWindowed(filters: SearchFilters): boolean {
   return filters.start !== undefined || filters.end !== undefined;
@@ -305,15 +350,15 @@ function timeWindowProblem(filters: SearchFilters): string | undefined {
 
 /**
  * Whether normalized filters pass every check the handler applies to the filter
- * inputs: one location filter at most, a valid area, point, and zone, and a valid
+ * inputs: one location filter at most, valid areas, point, and zones, and a valid
  * window.
  */
 function passesFilterChecks(filters: SearchFilters): boolean {
   return (
     locationFiltersSet(filters).length <= 1 &&
-    (filters.area === undefined || VALID_AREA_CODES.has(filters.area)) &&
+    invalidAreas(filters).length === 0 &&
     (filters.point === undefined || isValidPoint(filters.point)) &&
-    (filters.zone === undefined || isValidZone(filters.zone)) &&
+    invalidZones(filters).length === 0 &&
     timeWindowProblem(filters) === undefined
   );
 }
@@ -354,11 +399,6 @@ function expandIds(groups: readonly (readonly [string, ...string[]])[]): Set<str
     for (const suffix of suffixes) ids.add(`${CAP_ID_PREFIX}${head}.${suffix}`);
   }
   return ids;
-}
-
-/** An instant as a compact canonical UTC date-time, for a keyset boundary. */
-function utcDateTime(epochMs: number): string {
-  return new Date(epochMs).toISOString().replace('.000Z', 'Z');
 }
 
 /**
@@ -468,30 +508,43 @@ const searchAlertsInputSchema = z.object({
     .optional()
     .meta({ pattern: AREA_INPUT_PATTERN.source })
     .describe(
-      'US state/territory code (e.g., "WA", "OK", "PR") or marine area code (e.g., "GM"). Mutually exclusive with point and zone.',
+      'US state/territory code (e.g., "WA", "OK", "PR") or marine area code (e.g., "GM"). Use areas for several. Mutually exclusive with every other location filter.',
+    ),
+  areas: z
+    .array(z.string().meta({ pattern: AREA_INPUT_PATTERN.source }))
+    .optional()
+    .describe(
+      'Area codes to search together, each as area takes it (e.g., ["MA", "ME", "RI"]). An alert affecting several is returned and counted once. Mutually exclusive with every other location filter.',
     ),
   point: z
     .string()
     .optional()
     .meta({ pattern: POINT_INPUT_PATTERN.source })
     .describe(
-      'Coordinates as "lat,lon" (e.g., "47.6,-122.3"). Returns alerts whose geometry contains this point. Mutually exclusive with area and zone.',
+      'Coordinates as "lat,lon" (e.g., "47.6,-122.3"). Returns alerts whose geometry contains this point. Mutually exclusive with every other location filter.',
     ),
   zone: z
     .string()
     .optional()
     .meta({ pattern: ZONE_INPUT_PATTERN.source })
     .describe(
-      'NWS forecast zone (e.g., "WAZ558") or county zone (e.g., "WAC033"). Mutually exclusive with area and point.',
+      'NWS forecast zone (e.g., "WAZ315"), fire zone (e.g., "CAZ288"), or county zone (e.g., "WAC033"). A county code finds alerts issued by county, forecast zone, and fire zone alike; a forecast zone code misses those issued by county (e.g., a Flood Warning), and a fire zone code that is not also a forecast zone code (e.g., "CAZ288") finds fire weather alerts alone. A code NWS has no zone for returns no alerts, and the notice says so. Use zones for several. Mutually exclusive with every other location filter.',
+    ),
+  zones: z
+    .array(z.string().meta({ pattern: ZONE_INPUT_PATTERN.source }))
+    .max(MAX_ZONES)
+    .optional()
+    .describe(
+      `Zone codes to search together, at most ${MAX_ZONES}, each as zone takes it (e.g., ["PZZ131", "PZZ135"]). An alert affecting several is returned and counted once, with every zone it affects. The notice names the codes NWS has no zone for. Mutually exclusive with every other location filter.`,
     ),
   region_type: blankAsUnset(z.enum(['Land', 'Marine']).optional()).describe(
-    'Restrict to land-based or marine alerts. Mutually exclusive with area, point, zone, and region.',
+    'Restrict to land-based or marine alerts. Mutually exclusive with every other location filter.',
   ),
   region: z
     .array(z.enum(MARINE_REGIONS))
     .optional()
     .describe(
-      'Restrict to NWS marine region groups: "AL" (Alaska waters), "AT" (Atlantic Ocean), "GL" (Great Lakes), "GM" (Gulf of Mexico), "PA" (Eastern Pacific and US West Coast), "PI" (Central and Western Pacific). Marine alerts only — a land alert never matches. Mutually exclusive with area, point, zone, and region_type.',
+      'Restrict to NWS marine region groups: "AL" (Alaska waters), "AT" (Atlantic Ocean), "GL" (Great Lakes), "GM" (Gulf of Mexico), "PA" (Eastern Pacific and US West Coast), "PI" (Central and Western Pacific). Marine alerts only — a land alert never matches. Mutually exclusive with every other location filter.',
     ),
   event: z
     .array(z.string())
@@ -504,7 +557,7 @@ const searchAlertsInputSchema = z.object({
     .optional()
     .describe('Filter by severity level.'),
   urgency: z
-    .array(z.enum(['Immediate', 'Expected', 'Future', 'Past']))
+    .array(z.enum(['Immediate', 'Expected', 'Future', 'Past', 'Unknown']))
     .optional()
     .describe('Filter by urgency level.'),
   certainty: z
@@ -577,6 +630,101 @@ interface SearchPage {
 }
 
 /**
+ * Zone codes of a search that its answer leaves open: NWS has no current zone for them
+ * (`unknown`), or its zone list could not be read to tell (`unchecked`).
+ */
+interface OpenZones {
+  readonly codes: readonly string[];
+  readonly reason: 'unchecked' | 'unknown';
+}
+
+/**
+ * The searched zone codes that `alerts` leave open: every listed one no alert names,
+ * or a single `zone` that returned nothing. A `zone` that returned any alert is
+ * settled, whatever that alert names.
+ */
+function unnamedZones({ zone, zones }: SearchFilters, alerts: readonly Alert[]): string[] {
+  if (zones === undefined) return zone === undefined || alerts.length > 0 ? [] : [zone];
+  const named = new Set(alerts.flatMap((alert) => alert.affectedZones.map(({ code }) => code)));
+  return zones.filter((code) => !named.has(code));
+}
+
+/**
+ * Run a search's requests and, on a first page scoped by zone, look up the codes its
+ * answer leaves open. NWS ignores a code it has no zone for without a sign, so a code
+ * no returned alert names is a quiet zone, a county whose alerts name only the forecast
+ * zones in it, or no zone at all (issue #98).
+ * `search` answers with every alert it returned, before a page is cut from them, or
+ * undefined when no request could match one. A search that can take more than one
+ * request runs whole under the shared call deadline.
+ */
+async function searchCheckingZones<T extends AlertSearchResult | undefined>(
+  filters: SearchFilters,
+  isFirstPage: boolean,
+  search: (callCtx: Context) => Promise<T>,
+  ctx: Context,
+): Promise<{ openZones: OpenZones | undefined; result: T }> {
+  const checksZones = isFirstPage && searchedCodes(filters.zone, filters.zones).length > 0;
+  const resolvesEvents = isWindowed(filters) && filters.event !== undefined;
+  if (!checksZones && !resolvesEvents) {
+    return { result: await search(ctx), openZones: undefined };
+  }
+  return await withCallDeadline(ctx, async (deadlineCtx, callerSignal) => {
+    const result = await search(deadlineCtx);
+    const codes = checksZones ? unnamedZones(filters, result?.alerts ?? []) : [];
+    if (codes.length === 0) return { result, openZones: undefined };
+    const lookup = await getNwsService().lookUpZones(codes, deadlineCtx, callerSignal);
+    if (lookup.status === 'unread') return { result, openZones: { codes, reason: 'unchecked' } };
+    const unknown = codes.filter((code) => !lookup.known.has(code));
+    return {
+      result,
+      openZones: unknown.length > 0 ? { codes: unknown, reason: 'unknown' } : undefined,
+    };
+  });
+}
+
+/**
+ * What a page owes its caller about its open zone codes. An unchecked code may still be
+ * covered by an alert beside it: one found by a county code can name only forecast zones.
+ */
+function openZonesNotice({ codes, reason }: OpenZones, hasAlerts: boolean): string {
+  const [noun, those, it, anyOfThem] =
+    codes.length === 1
+      ? ['code', 'that code', 'it', 'it']
+      : ['codes', 'those codes', 'them', 'one of them'];
+  const list = codes.join(', ');
+  if (reason === 'unknown') {
+    return `NWS has no current zone with ${noun} ${list}, so this result says nothing about any place for ${those}. ${ZONE_CODE_SOURCES}`;
+  }
+  const county =
+    hasAlerts && codes.some((code) => code[2] === 'C')
+      ? ' An alert that covers a county can name only the forecast zones in it.'
+      : '';
+  return `Zone ${noun} ${list} could not be checked against the NWS zone list, and NWS gives no sign when it has no zone with a code: if no alert here covers ${anyOfThem}, that may mean a wrong code, not an all-clear.${county} Search again in a few seconds to check ${it}.`;
+}
+
+/**
+ * What a first page that returned nothing says beside the notice for its open zones.
+ * "No alerts matched" is said only of the codes NWS has a zone for, so a search
+ * whose every code is unknown says nothing here, and one whose codes went unchecked
+ * says only that nothing was returned.
+ */
+function emptyPageNotice(
+  subject: string,
+  filters: SearchFilters,
+  guidance: string,
+  openZones: OpenZones | undefined,
+): string | undefined {
+  if (openZones?.reason !== 'unknown') {
+    const outcome = openZones ? 'were returned for' : 'matched';
+    return `No ${subject} ${outcome}: ${describeFilters(filters)}. ${guidance}`;
+  }
+  const zones = filters.zones?.filter((code) => !openZones.codes.includes(code));
+  if (!zones?.length) return;
+  return `No ${subject} matched: ${describeFilters({ ...filters, zones })}. ${guidance}`;
+}
+
+/**
  * One page of the alerts active now. The service fetches and filters the whole
  * active collection — `/alerts/active` takes no upstream limit or cursor — and
  * the page is a window over that array, so continuation is local to one fetch.
@@ -587,9 +735,14 @@ async function activePage(
   limit: number,
   ctx: Context,
 ): Promise<SearchPage> {
+  const { result, openZones } = await searchCheckingZones(
+    filters,
+    continuation === undefined,
+    (callCtx) => getNwsService().searchAlerts(filters, callCtx),
+    ctx,
+  );
   // The service collapses upstream duplicates on id (issue #36), so this is a
   // distinct-alert count, which is what `totalCount` reports.
-  const result = await getNwsService().searchAlerts(filters, ctx);
   const total = result.alerts.length;
   const appliedFilters = describeFilters(filters);
   const offset = continuation?.offset ?? 0;
@@ -598,8 +751,16 @@ async function activePage(
     offset + limit < total ? encodeCursor({ offset: offset + limit, limit, filters }) : undefined;
 
   let notice: string | undefined;
-  if (total === 0) {
-    notice = `No active alerts matched: ${appliedFilters}. Try a broader area, remove severity or event filters, or use nws_list_alert_types to verify event names.`;
+  if (total === 0 && continuation && searchedCodes(filters.zone, filters.zones).length > 0) {
+    // No lookup ran, so "matched" would claim more than this page knows of its codes.
+    notice = `No active alerts were returned for: ${appliedFilters}. The alerts earlier pages matched are no longer active. Zone codes are checked on a first page only, so call again with those filters and no cursor before reading this as an all-clear.`;
+  } else if (total === 0) {
+    notice = emptyPageNotice(
+      'active alerts',
+      filters,
+      'Try a broader area, remove severity or event filters, or use nws_list_alert_types to verify event names.',
+      openZones,
+    );
   } else if (nextCursor) {
     notice = `Returning ${alerts.length} of ${total} matching alerts. Pass nextCursor back as cursor for the next page. Alerts are contiguous within this response only — every call re-fetches the active-alert feed, so a continued page covers the collection as it stands at that moment, and alerts issued or expired in between can shift entries across the page boundary. Duplicate alerts are collapsed on id within each fetch, so the same id arriving on two pages means the active set moved between calls, not that one alert was returned twice.`;
   } else if (continuation && alerts.length === 0) {
@@ -609,7 +770,12 @@ async function activePage(
         : `To restart from the first match, call again with those filters, limit ${limit}, and no cursor.`;
     notice = `The cursor points past the end of the ${total} alerts matching: ${appliedFilters}. ${restart}`;
   }
-  return { alerts, totalCount: total, nextCursor, notice };
+  return {
+    alerts,
+    totalCount: total,
+    nextCursor,
+    notice: composeNotice(openZones && openZonesNotice(openZones, total > 0), notice),
+  };
 }
 
 /**
@@ -633,17 +799,11 @@ async function windowPage(
 ): Promise<SearchPage> {
   const service = getNwsService();
   const appliedFilters = describeFilters(filters);
-  // Rounded up to the second, so the cutoff a notice names is the one the check uses.
-  const cutoffMs = Math.ceil((Date.now() - RETENTION_MS) / 1000) * 1000;
-  const cutoff = utcDateTime(cutoffMs);
-  const startMs = filters.start === undefined ? undefined : parseDateTime(filters.start)?.epochMs;
-  // Only a window that reaches past the cutoff loses messages silently: NWS
-  // returns what it still keeps, with no sign the rest is gone.
-  const retention =
-    startMs !== undefined && startMs < cutoffMs
-      ? `This window starts before ${cutoff}, about as far back as NWS keeps alert messages (7 days), so messages issued before then may be missing from it.`
-      : undefined;
-  const keptSince = retention ? '' : ` NWS keeps alert messages for 7 days, back to ${cutoff}.`;
+  const { cutoff, notice: retention } = checkRetention(filters.start, {
+    kept: 'alert messages',
+    lost: 'messages issued',
+  });
+  const keptSince = retention ? '' : `NWS keeps alert messages for 7 days, back to ${cutoff}. `;
 
   const seen = keyset?.seen ?? new Set<string>();
   // `readCursor` holds `seen` to MAX_CARRIED_IDS, so a page holds at least one.
@@ -668,16 +828,19 @@ async function windowPage(
     );
   };
 
-  // Hold the 2-hop `/alerts/types` -> `/alerts` chain under the shared 55-second call deadline.
-  const result = filters.event
-    ? await withCallDeadline(ctx, (deadlineCtx) => fetchWindow(deadlineCtx))
-    : await fetchWindow(ctx);
+  const { result, openZones } = await searchCheckingZones(
+    filters,
+    keyset === undefined,
+    fetchWindow,
+    ctx,
+  );
   if (!result) {
     return {
       alerts: [],
       notice: composeNotice(
         retention,
-        `No NWS alert event type matches event=${filters.event?.join(', ')}, so no message can match. Use nws_list_alert_types to find valid event names.`,
+        openZones && openZonesNotice(openZones, false),
+        `No NWS alert event type matches event=${filters.event?.join(', ')}${openZones ? '' : ', so no message can match'}. Use nws_list_alert_types to find valid event names.`,
       ),
     };
   }
@@ -710,14 +873,27 @@ async function windowPage(
   } else if (alerts.length === 0) {
     pageNotice = keyset
       ? `No alert messages remain past the previous page for: ${appliedFilters}. NWS keeps alert messages for 7 days, back to ${cutoff}; any that aged out since that page are gone.`
-      : `No alert messages matched: ${appliedFilters}.${keptSince} Widen the window or remove filters, or omit start and end to search the alerts active now.`;
+      : emptyPageNotice(
+          'alert messages',
+          filters,
+          `${keptSince}Widen the window or remove filters, or omit start and end to search the alerts active now.`,
+          openZones,
+        );
   }
-  return { alerts, nextCursor, notice: composeNotice(retention, pageNotice) };
+  return {
+    alerts,
+    nextCursor,
+    notice: composeNotice(
+      retention,
+      openZones && openZonesNotice(openZones, alerts.length > 0),
+      pageNotice,
+    ),
+  };
 }
 
 export const searchAlertsTool = tool('nws_search_alerts', {
   description:
-    'Search weather alerts (watches, warnings, advisories) across the US: the alerts active now, or — with start and/or end — every alert message issued in that window within the last 7 days, updates and cancellations included, to answer whether a place was under a warning at a past time. Filter by state, coordinates, zone, land/marine region, event type, severity, urgency, certainty, or message type. area, point, zone, region_type, and region are mutually exclusive — provide at most one. Omit all filters for a national search.',
+    'Search weather alerts (watches, warnings, advisories) across the US: the alerts active now, or — with start and/or end — every alert message issued in that window within the last 7 days, updates and cancellations included, to answer whether a place was under a warning at a past time. Filter by one or more states or zones, coordinates, land/marine region, event type, severity, urgency, certainty, or message type. The location filters — area, areas, point, zone, zones, region_type, and region — are mutually exclusive: provide at most one. Omit all filters for a national search.',
   annotations: { readOnlyHint: true },
   // Every reason is caller input NWS cannot serve, so each logs at notice rather
   // than error. All are rejected before any request except invalid_point, which
@@ -727,15 +903,15 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     {
       reason: 'mutually_exclusive_filters',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'More than one of area, point, zone, region_type, or region provided',
+      when: 'More than one of area, areas, point, zone, zones, region_type, or region provided',
       recovery:
-        'Provide at most one of area, point, zone, region_type, or region — they are mutually exclusive filters.',
+        'Provide at most one of area, areas, point, zone, zones, region_type, or region — they are mutually exclusive filters.',
       severity: 'notice',
     },
     {
       reason: 'invalid_area_code',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Area code is not a recognized US state, territory, or marine area',
+      when: 'An area or areas code is not a recognized US state, territory, or marine area',
       recovery:
         'Provide a 2-letter US state/territory code (e.g., "WA") or marine area code (e.g., "GM").',
       severity: 'notice',
@@ -752,9 +928,8 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     {
       reason: 'invalid_zone',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'Zone code does not match the NWS zone-code shape',
-      recovery:
-        'Provide a 2-letter state/territory or marine code, then C for a county zone or Z for a forecast zone, then 3 digits (e.g., "WAZ558", "WAC033"). Zone codes come from affectedZones in nws_search_alerts, forecastZone in nws_get_forecast, or forecastZone in nws_find_stations.',
+      when: 'A zone or zones code does not match the NWS zone-code shape',
+      recovery: `Provide a 2-letter state/territory or marine code, then C for a county zone or Z for a forecast or fire zone, then 3 digits (e.g., "WAZ315", "WAC033"). ${ZONE_CODE_SOURCES}`,
       severity: 'notice',
     },
     {
@@ -822,7 +997,7 @@ export const searchAlertsTool = tool('nws_search_alerts', {
       .string()
       .optional()
       .describe(
-        'Guidance when the requested limit exceeded the page cap, when no alerts matched (echoes applied filters and suggests how to broaden), when matches remain beyond this page, when the supplied cursor points past the end of the match set, or when a window starts before the 7 days NWS keeps alert messages for.',
+        'Guidance when the requested limit exceeded the page cap, when no alerts matched (echoes applied filters and suggests how to broaden), when NWS has no current zone with a searched code or the code could not be checked (the result is then no all-clear for it), when matches remain beyond this page, when the supplied cursor points past the end of the match set, or when a window starts before the 7 days NWS keeps alert messages for.',
       ),
   },
 
@@ -853,14 +1028,15 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     if (activeLocationFilters.length > 1) {
       throw ctx.fail(
         'mutually_exclusive_filters',
-        `Provided ${activeLocationFilters.join(', ')}; only one of area, point, zone, region_type, or region is allowed.`,
+        `Provided ${activeLocationFilters.join(', ')}; only one of area, areas, point, zone, zones, region_type, or region is allowed.`,
       );
     }
 
-    if (filters.area && !VALID_AREA_CODES.has(filters.area)) {
+    const badAreas = invalidAreas(filters);
+    if (badAreas.length > 0) {
       throw ctx.fail(
         'invalid_area_code',
-        `Invalid area code "${filters.area}". Use a 2-letter US state/territory code (e.g., "WA", "OK", "PR") or marine area code (e.g., "GM").`,
+        `Invalid area code${badAreas.length === 1 ? '' : 's'} ${quotedList(badAreas)}. Use a 2-letter US state/territory code (e.g., "WA", "OK", "PR") or marine area code (e.g., "GM").`,
       );
     }
 
@@ -871,10 +1047,11 @@ export const searchAlertsTool = tool('nws_search_alerts', {
       );
     }
 
-    if (filters.zone && !isValidZone(filters.zone)) {
+    const badZones = invalidZones(filters);
+    if (badZones.length > 0) {
       throw ctx.fail(
         'invalid_zone',
-        `Invalid zone "${filters.zone}". Provide a 2-letter state/territory or marine code, then C or Z, then 3 digits (e.g., "WAZ558", "WAC033").`,
+        `Invalid zone${badZones.length === 1 ? '' : 's'} ${quotedList(badZones)}. Provide a 2-letter state/territory or marine code, then C or Z, then 3 digits (e.g., "WAZ315", "WAC033").`,
       );
     }
 
@@ -935,9 +1112,10 @@ export const searchAlertsTool = tool('nws_search_alerts', {
       return [
         {
           type: 'text',
+          // Why is the notice's to say: an unknown zone code returns nothing too.
           text: window
-            ? `No alert messages issued ${describeWindow(window)} matched. See the enrichment block below for filters and recovery guidance.`
-            : 'No active alerts matched. See the enrichment block below for filters and recovery guidance.',
+            ? `No alert messages issued ${describeWindow(window)} were returned. See the notice below for what that means and what to try next.`
+            : 'No active alerts were returned. See the notice below for what that means and what to try next.',
         },
       ];
     }

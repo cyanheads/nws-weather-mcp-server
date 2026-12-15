@@ -642,6 +642,51 @@ describe('NwsService', () => {
       );
     });
 
+    it.each([
+      [{ areas: ['MA', 'ME', 'RI'] }, 'area=MA%2CME%2CRI'],
+      [{ zones: ['PZZ131', 'PZZ135'] }, 'zone=PZZ131%2CPZZ135'],
+      [{ urgency: ['Unknown', 'Immediate'] }, 'urgency=Unknown%2CImmediate'],
+      [{ areas: [], zones: [], urgency: [] }, ''],
+    ])('sends %j to both alert endpoints (issues #104, #105)', async (filters, query) => {
+      mockFetch.mockImplementation(async () => jsonResponse(emptyAlertsResponse));
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      await service.getNwsService().searchAlerts(filters, ctx);
+      await service.getNwsService().searchAlertWindow({ ...filters, limit: 26 }, ctx);
+
+      expect(mockFetch.mock.calls.map(([url]) => String(url))).toEqual([
+        `https://api.weather.gov/alerts/active${query && `?${query}`}`,
+        `https://api.weather.gov/alerts?${query && `${query}&`}limit=26`,
+      ]);
+    });
+
+    it('looks up every zone code in one request, reading one code with two records once (issue #98)', async () => {
+      const record = (id: string, type: string) => ({
+        type: 'Feature',
+        geometry: null,
+        properties: { '@type': 'wx:Zone', id, type },
+      });
+      mockFetch.mockResolvedValueOnce(
+        jsonResponse({
+          features: [
+            record('CAZ288', 'fire'),
+            record('NDZ040', 'fire'),
+            record('NDZ040', 'public'),
+          ],
+        }),
+      );
+
+      const ctx = createMockContext({ tenantId: 'test' });
+      const lookup = await service
+        .getNwsService()
+        .lookUpZones(['NDZ040', 'WAZ999', 'CAZ288'], ctx, ctx.signal);
+
+      expect(lookup).toEqual({ status: 'read', known: new Set(['CAZ288', 'NDZ040']) });
+      expect(mockFetch.mock.calls.map(([url]) => String(url))).toEqual([
+        'https://api.weather.gov/zones?id=NDZ040%2CWAZ999%2CCAZ288&include_geometry=false',
+      ]);
+    });
+
     it('omits region and region_type from the query when they are not supplied', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse(emptyAlertsResponse));
 

@@ -28,6 +28,7 @@ import {
   type PageLimit,
   pageLimitInput,
 } from '../page-limit.js';
+import { checkRetention } from '../retention.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
 /**
@@ -139,7 +140,7 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
       .optional()
       .meta({ pattern: DATE_TIME_INPUT_PATTERN.source })
       .describe(
-        'Earliest observation time to include (inclusive), as an ISO 8601 date-time with seconds and an offset (e.g., "2026-09-30T00:00:00Z" or "2026-09-29T17:00:00-07:00"). Omit to reach back as far as NWS keeps, about 7 days.',
+        'Earliest observation time to include (inclusive), as an ISO 8601 date-time with seconds and an offset (e.g., "2026-09-30T00:00:00Z" or "2026-09-29T17:00:00-07:00"). Omit to reach back as far as NWS keeps, about 7 days; an earlier start returns what is left of the window, and notice says so.',
       ),
     end: z
       .string()
@@ -274,7 +275,7 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
       .string()
       .optional()
       .describe(
-        'Guidance when the requested limit exceeded the page cap, when the window held no observations (NWS keeps about the last 7 days), or when older observations remain beyond this page.',
+        'Guidance when the requested limit exceeded the page cap, when the window starts before the 7 days or so NWS keeps and earlier observations may be missing from it, when the window held no observations, or when older observations remain beyond this page.',
       ),
   },
 
@@ -360,24 +361,30 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
     // The page continues from its oldest observation only when the extra record
     // came back; otherwise the window has nothing older left to give.
     const oldest = observations.at(-1)?.timestamp;
+    const { notice: retention } = checkRetention(window.start, {
+      kept: "a station's observations",
+      lost: 'observations',
+    });
     if (oldest && hasOlder) {
       const guidance = `Returned ${observations.length} observations, the page limit; older observations remain in this window. Pass nextCursor back as cursor to continue from before ${oldest}.`;
+      const lead = composeNotice(clamp?.notice, retention);
       ctx.enrich({ nextCursor: mintCursor(window, oldest) });
       ctx.enrich.truncated({
         shown: observations.length,
         cap: window.limit,
-        guidance: clamp ? `${clamp.notice} ${guidance}` : guidance,
+        guidance: lead ? `${lead} ${guidance}` : guidance,
       });
     } else {
-      let emptyNotice: string | undefined;
+      let pageNotice = retention;
+      // An empty window names retention itself, so its notice replaces the sentence.
       if (observations.length === 0) {
-        emptyNotice = cursor
+        pageNotice = cursor
           ? `No observations remain ${describeWindow(window.start, window.end)} — that is the end of ${result.stationId}'s history in this window. NWS keeps about the last 7 days of a station's observations.`
           : window.start || window.end
             ? `No observations from ${result.stationId} ${describeWindow(window.start, window.end)}. NWS keeps about the last 7 days of a station's observations, so move the window inside that range, or omit start and end for the latest.`
             : `${result.stationId} has reported no observations in the ~7 days NWS keeps. Use nws_find_stations to pick an active station nearby.`;
       }
-      const notice = composeNotice(clamp?.notice, emptyNotice);
+      const notice = composeNotice(clamp?.notice, pageNotice);
       if (notice) ctx.enrich.notice(notice);
     }
 

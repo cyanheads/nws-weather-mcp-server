@@ -1,14 +1,18 @@
 /**
- * @fileoverview Tests for the marine product route table: where NWS files the text
- * forecast of a marine zone it serves no zone forecast for (issue #86), checked row by
- * row and against the zone segments of captured CWF, NSH, GLF, and OFF products.
- * @module tests/services/nws/marine-products
+ * @fileoverview Tests for the product route tables: where NWS files the text forecast of
+ * a zone it serves no zone forecast for. The marine table (issue #86) is checked row by
+ * row and against the zone segments of captured CWF, NSH, GLF, and OFF products; the
+ * land table (issue #100) row by row.
+ * @module tests/services/nws/zone-products
  */
 
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { partitionProduct } from '@/services/nws/product-sections.js';
 import {
   isMarineProductType,
+  landForecastHint,
+  landProductLocations,
   MARINE_FILING_LOCATIONS,
   MARINE_PRODUCT_TYPES,
   type MarineProductRoute,
@@ -16,9 +20,8 @@ import {
   type MarineZone,
   marineForecastHint,
   marineProductRoutes,
-  marineSectionsArgument,
-} from '@/services/nws/marine-products.js';
-import { partitionProduct } from '@/services/nws/product-sections.js';
+  sectionsArgument,
+} from '@/services/nws/zone-products.js';
 
 const offshore = (zoneId: string): MarineZone => ({ kind: 'offshore', zoneId });
 const coastal = (zoneId: string, gridIdentifier: string): MarineZone => ({
@@ -149,9 +152,60 @@ describe('marineForecastHint', () => {
   });
 
   it('quotes the sections argument it names exactly as the caller sends it back', () => {
-    expect(marineSectionsArgument('PSZ154')).toBe('["PSZ154"]');
+    expect(sectionsArgument('PSZ154')).toBe('["PSZ154"]');
     expect(marineForecastHint('PSZ154', marineProductRoutes(coastal('PSZ154', 'STU')))).toContain(
-      `sections ${marineSectionsArgument('PSZ154')} and office "PPG"`,
+      `sections ${sectionsArgument('PSZ154')} and office "PPG"`,
+    );
+  });
+});
+
+describe('landProductLocations', () => {
+  it.each([
+    // Grids whose own code is not where the zone's ZFP is.
+    ['SJU', ['PR']],
+    ['AFG', ['WCZ', 'NSB', 'AFG']],
+    // Offices that file no ZFP.
+    ['PQE', []],
+    ['PQW', []],
+    // Every other grid is its own location.
+    ['SEW', ['SEW']],
+    ['AER', ['AER']],
+    ['ALU', ['ALU']],
+    ['GUM', ['GUM']],
+    ['PPG', ['PPG']],
+  ])('files the ZFP of grid %s under %j', (grid, locations) => {
+    expect(landProductLocations(grid)).toEqual(locations);
+  });
+});
+
+describe('landForecastHint', () => {
+  const point = { latitude: 18.4, longitude: -66.05 };
+  const ZFP =
+    'Call nws_get_office_discussion with sections ["PRZ001"] and office "PR" with product_type "ZFP". The zone\'s text forecast is usually a segment of its office\'s Zone Forecast Product.';
+
+  it('names the ZFP call, then the point', () => {
+    expect(landForecastHint('PRZ001', 'SJU', point)).toBe(
+      `${ZFP} Or call nws_get_forecast with latitude 18.4 and longitude -66.05, a point inside PRZ001, for its point forecast, which NWS usually serves.`,
+    );
+  });
+
+  it('names the ZFP call alone with no point', () => {
+    expect(landForecastHint('PRZ001', 'SJU', undefined)).toBe(ZFP);
+  });
+
+  it.each([
+    ['no grid', undefined],
+    ['a grid that files no ZFP', 'PQE'],
+  ])('names the point alone with %s, and nothing without one', (_label, grid) => {
+    expect(landForecastHint('PRZ001', grid, point)).toBe(
+      'Call nws_get_forecast with latitude 18.4 and longitude -66.05, a point inside PRZ001, for its point forecast, which NWS usually serves.',
+    );
+    expect(landForecastHint('PRZ001', grid, undefined)).toBeUndefined();
+  });
+
+  it('names each of several locations, to try in turn', () => {
+    expect(landForecastHint('AKZ829', 'AFG', undefined)).toContain(
+      'sections ["AKZ829"] and office "WCZ", "NSB", or "AFG" with product_type "ZFP", trying each in turn: a product that does not carry the zone fails as unknown_section.',
     );
   });
 });

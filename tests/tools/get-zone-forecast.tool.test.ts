@@ -127,6 +127,8 @@ describe('nws_get_zone_forecast', () => {
       expect(text).toContain('nws_get_office_discussion');
       expect(text).toContain('product_type "FWF"');
       expect(text).toContain('the alert\'s "office" field');
+      // The other source of a fire zone code, for a place with no alert (issue #103).
+      expect(text).toContain('"fireWeatherZone"');
       // County entries still have no zone forecast; fire entries are no longer called product-less.
       expect(text).toMatch(/"county" have no (text )?forecast/);
       expect(text).not.toMatch(/"fire" have no/);
@@ -558,7 +560,7 @@ describe('no caller-facing surface says marine zones "have none" (issue #86)', (
     // The server instructions, and the service code that writes the marine errors and hints.
     'src/index.ts',
     'src/services/nws/nws-service.ts',
-    'src/services/nws/marine-products.ts',
+    'src/services/nws/zone-products.ts',
     'README.md',
     'docs/design.md',
     'CLAUDE.md',

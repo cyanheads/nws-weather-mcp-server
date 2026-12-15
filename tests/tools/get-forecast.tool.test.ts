@@ -43,6 +43,7 @@ const forecastResult: ForecastResult = {
     timeZone: 'America/Los_Angeles',
     forecastZone: 'WAZ558',
     county: 'WAC033',
+    fireWeatherZone: null,
     distanceFromCityKm: null,
     bearingFromCity: null,
     gridElevationM: null,
@@ -508,7 +509,7 @@ describe('nws_get_forecast', () => {
       expect(periods[0]!.name).toBe('Sat 2:00 PM');
       // The header and the range line directly below it name the same hour.
       expect(text).toMatch(
-        /^### Sat 2:00 PM — Sunny\n_[^\n]*\b2:00 PM EDT → [^\n]*\b3:00 PM EDT_$/m,
+        /^### Sat 2:00 PM — Sunny\n_[^\n]*\b2:00 PM EDT \(2026-07-04T18:00:00Z\) → [^\n]*\b3:00 PM EDT \([^)]+\)_$/m,
       );
     });
   });
@@ -858,8 +859,28 @@ describe('nws_get_forecast', () => {
       // Both instants in Seattle time. ICU joins date and time with ", " on Node and
       // " at " on Bun, so the pattern takes either.
       expect(text).toMatch(
-        /^\*\*Generated:\*\* Fri, Apr 3(?:,| at) 5:00\sAM PDT \| \*\*Updated:\*\* Fri, Apr 3(?:,| at) 4:15\sAM PDT$/m,
+        /^\*\*Generated:\*\* Fri, Apr 3(?:,| at) 5:00\sAM PDT \(2026-04-03T12:00:00Z\) \| \*\*Updated:\*\* Fri, Apr 3(?:,| at) 4:15\sAM PDT \(2026-04-03T11:15:00Z\)$/m,
       );
+    });
+
+    it('renders a time that holds markup as literal text, and one that does not parse as sent (issue #99)', async () => {
+      // `Date` ignores parenthesized text, so this parses as an ordinary date.
+      const hostile = '2026-04-03 (x [a](b) <i>)';
+      const literal = '(2026-04-03 (x \\[a\\](b) \\<i>))';
+      const [period] = forecastResult.forecast.periods;
+
+      const { text } = await run({
+        ...forecastResult,
+        forecast: {
+          generatedAt: hostile,
+          updateTime: hostile,
+          periods: [{ ...period!, startTime: hostile, endTime: '[a](b)' }],
+        },
+      });
+
+      expect(text).toMatch(/^\*\*Generated:\*\* \w{3}, Apr [23](?:,| at) /m);
+      expect(text.split(literal)).toHaveLength(4);
+      expect(text).toContain(`${literal} → \\[a\\](b)_`);
     });
 
     it('gives no stale notice 23.9 hours after the update', async () => {
@@ -1215,6 +1236,7 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          fireWeatherZone: null,
           distanceFromCityKm: null,
           bearingFromCity: null,
           gridElevationM: null,
@@ -1259,6 +1281,7 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          fireWeatherZone: null,
           distanceFromCityKm: null,
           bearingFromCity: null,
           gridElevationM: null,
@@ -1285,6 +1308,7 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          fireWeatherZone: null,
           distanceFromCityKm: null,
           bearingFromCity: null,
           gridElevationM: null,
@@ -1323,6 +1347,7 @@ describe('nws_get_forecast', () => {
           timeZone: 'America/Los_Angeles',
           forecastZone: 'WAZ558',
           county: 'WAC033',
+          fireWeatherZone: null,
           distanceFromCityKm: null,
           bearingFromCity: null,
           gridElevationM: null,
@@ -1517,7 +1542,7 @@ type ForecastSuccess = {
   totalCount: number;
   generatedAt: string;
   updateTime: string;
-  periods: { startTime: string; name: string }[];
+  periods: { startTime: string; endTime: string; name: string }[];
   nextCursor?: string;
   notice?: string;
 };
@@ -1566,7 +1591,8 @@ describe('nws_get_forecast over the real NWS service', () => {
   it('returns the grid updateTime on every hourly page and on the 7-day forecast (issue #68)', async () => {
     routeSeattle();
     // 07:28:59Z in Seattle time; ICU joins date and time with ", " on Node, " at " on Bun.
-    const updated = /\| \*\*Updated:\*\* Fri, Oct 23(?:,| at) 12:28\sAM PDT$/m;
+    const updated =
+      /\| \*\*Updated:\*\* Fri, Oct 23(?:,| at) 12:28\sAM PDT \(2026-10-23T07:28:59\+00:00\)$/m;
     const pages: { data: ForecastSuccess; text: string }[] = [];
     let cursor: string | undefined;
     do {
@@ -1587,6 +1613,33 @@ describe('nws_get_forecast over the real NWS service', () => {
     expect(daily.data.generatedAt).toBe(seattleDailyResponse.properties.generatedAt);
     expect(daily.data.mode).toBe('7-day');
   });
+
+  it.each([
+    ['7-day', {}],
+    ['hourly', { hourly: true }],
+  ])(
+    'carries generated, updated, and each period’s start and end exactly in the %s text (issue #99)',
+    async (_label, args) => {
+      routeSeattle();
+
+      const { data, text } = await call(args);
+
+      const lines = text.split('\n');
+      const issued = lines.find((line) => line.startsWith('**Generated:**'));
+      expect(issued).toContain(` (${data.generatedAt}) | **Updated:** `);
+      expect(issued).toContain(` (${data.updateTime})`);
+      const ranges = lines.filter((line) => /^_.* → .*_$/.test(line));
+      expect(data.periods.length).toBeGreaterThan(1);
+      expect(ranges).toHaveLength(data.periods.length);
+      for (const [i, period] of data.periods.entries()) {
+        expect(ranges[i]).toMatch(
+          new RegExp(
+            `^_[^(]+ P[DS]T \\(${escapeRegExp(period.startTime)}\\) → [^(]+ P[DS]T \\(${escapeRegExp(period.endTime)}\\)_$`,
+          ),
+        );
+      }
+    },
+  );
 
   describe('continuation cursor carries its mode (issue #70)', () => {
     it.each([
@@ -1719,6 +1772,93 @@ describe('nws_get_forecast over the real NWS service', () => {
   const windSegments = (text: string) =>
     [...text.matchAll(/\*\*Wind:\*\* ([^|\n]*?)(?: \||$)/gm)].map((m) => m[1]);
 
+  describe('fire weather zone of the point (issue #103)', () => {
+    const SANTA_CLARITA = { latitude: 34.3917, longitude: -118.5426 };
+    const SANTA_CLARITA_POINTS_URL = `${API}/points/34.3917,-118.5426`;
+
+    /** A `/points` answer with Santa Clarita's public and county zones, and `fire` merged in. */
+    function routeSantaClarita(fire: Record<string, unknown>) {
+      const body = {
+        properties: {
+          ...pointsResponse.properties,
+          forecastZone: `${API}/zones/forecast/CAZ088`,
+          county: `${API}/zones/county/CAC037`,
+          ...fire,
+        },
+      };
+      http.route(
+        { match: SANTA_CLARITA_POINTS_URL, respond: () => geoJson(body) },
+        { match: HOURLY_URL, respond: () => geoJson(seattleHourlyResponse) },
+        { match: DAILY_URL, respond: () => geoJson(seattleDailyResponse) },
+      );
+    }
+
+    it('returns the fire zone beside the public and county zones on 7-day, hourly, and cursor pages, with no added request', async () => {
+      routeSantaClarita({ fireWeatherZone: `${API}/zones/fire/CAZ288` });
+
+      const daily = await callPlaced(SANTA_CLARITA);
+      const hourly = await callPlaced({ ...SANTA_CLARITA, hourly: true });
+      const next = await callPlaced({ ...SANTA_CLARITA, cursor: hourly.data.nextCursor });
+
+      for (const { data, text } of [daily, hourly, next]) {
+        expect(data.location).toMatchObject({
+          forecastZone: 'CAZ088',
+          county: 'CAC037',
+          fireWeatherZone: 'CAZ288',
+        });
+        expect(text.split('\n')[1]).toContain(
+          ' | **Forecast Zone:** CAZ088 | **County Zone:** CAC037 | **Fire Weather Zone:** CAZ288',
+        );
+      }
+      // `/points` once (cached), then only the forecast each call already made.
+      expect(allUrls()).toEqual([SANTA_CLARITA_POINTS_URL, DAILY_URL, HOURLY_URL, HOURLY_URL]);
+    });
+
+    it.each([
+      ['absent', {}],
+      ['null', { fireWeatherZone: null }],
+      ['an empty string', { fireWeatherZone: '' }],
+      ['whitespace', { fireWeatherZone: '  ' }],
+      ['a zone URL with no code', { fireWeatherZone: `${API}/zones/fire/` }],
+      ['a number', { fireWeatherZone: 288 }],
+      ['the public zone', { fireWeatherZone: `${API}/zones/forecast/CAZ088` }],
+    ])(
+      'reads %s as null, keeps the other zones, and leaves it out of the text',
+      async (_label, fire) => {
+        routeSantaClarita(fire);
+
+        const { data, text } = await callPlaced(SANTA_CLARITA);
+
+        expect(data.location).toMatchObject({
+          forecastZone: 'CAZ088',
+          county: 'CAC037',
+          fireWeatherZone: null,
+        });
+        expect(text).toContain(' | **Forecast Zone:** CAZ088 | **County Zone:** CAC037\n');
+        expect(text).not.toContain('Fire Weather Zone');
+      },
+    );
+
+    it('returns a fire zone whose code matches the public zone', async () => {
+      routeSantaClarita({ fireWeatherZone: `${API}/zones/fire/CAZ088` });
+
+      const { data } = await callPlaced(SANTA_CLARITA);
+
+      expect(data.location).toMatchObject({ forecastZone: 'CAZ088', fireWeatherZone: 'CAZ088' });
+    });
+
+    it('says what the code is for, and that some offices file no FWF', () => {
+      for (const said of [
+        tool.description,
+        tool.output.shape.location.shape.fireWeatherZone.description,
+      ]) {
+        expect(said).toContain('nws_get_office_discussion');
+        expect(said).toContain('product_type "FWF"');
+        expect(said).toContain('some offices file no FWF');
+      }
+    });
+  });
+
   describe('distance, bearing, and grid elevation from the requested point (issue #87)', () => {
     const rainierLocation = {
       city: 'Ashford',
@@ -1727,6 +1867,8 @@ describe('nws_get_forecast over the real NWS service', () => {
       timeZone: 'America/Los_Angeles',
       forecastZone: 'WAZ304',
       county: 'WAC053',
+      // The trimmed Rainier `/points` fixture has no fireWeatherZone.
+      fireWeatherZone: null,
       distanceFromCityKm: 19.9,
       bearingFromCity: 'ENE',
       gridElevationM: 3890,

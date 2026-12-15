@@ -1293,6 +1293,143 @@ describe('upstream availability contract', () => {
       expect(recovery).toMatch(/usually/);
       expect(recovery).not.toMatch(/NWS serves point forecasts for zones/);
     });
+
+    // #100 — the ZFP segment that usually carries the text, from the probed record's gridIdentifier
+
+    describe('a land zone whose ZFP carries its text (issue #100)', () => {
+      const POINT = { latitude: 66, longitude: -159 };
+      const IN_TURN =
+        ', trying each in turn: a product that does not carry the zone fails as unknown_section';
+      const zfpCall = (zone: string, offices: string, tail = '') =>
+        `Call nws_get_office_discussion with sections ["${zone}"] and office ${offices} with product_type "ZFP"${tail}. The zone's text forecast is usually a segment of its office's Zone Forecast Product.`;
+      const pointCall = (zone: string) =>
+        `all nws_get_forecast with latitude 66 and longitude -159, a point inside ${zone}, for its point forecast, which NWS usually serves.`;
+
+      /** A public zone record with the interior point above, filed under `gridIdentifier`. */
+      const landRecord = (gridIdentifier?: unknown) => ({
+        ...multiPolygonZoneRecordResponse,
+        properties: { ...multiPolygonZoneRecordResponse.properties, gridIdentifier },
+      });
+
+      /** The failure of `zone`, whose forecast endpoint and record answer as given. */
+      async function failureOf(zone: string, status: 404 | 500, record: unknown) {
+        http.route(
+          route(forecastUrl(zone), status === 404 ? notFoundProblem : unexpectedProblem, status),
+          route(recordUrl(zone), record),
+        );
+        return errorOf(await runToolContract(tools.getZoneForecastTool, { zone_id: zone }));
+      }
+
+      it.each([
+        ['PRZ001', 'SJU', 404, '"PR"', ''],
+        ['PRZ001', 'SJU', 500, '"PR"', ''],
+        ['AKZ701', 'AER', 404, '"AER"', ''],
+        ['AKZ829', 'AFG', 404, '"WCZ", "NSB", or "AFG"', IN_TURN],
+        ['AKZ829', 'AFG', 500, '"WCZ", "NSB", or "AFG"', IN_TURN],
+      ] as const)(
+        'names the ZFP call for %s (grid %s, HTTP %i) first, then the interior point',
+        async (zone, grid, status, offices, tail) => {
+          const { error, text } = await failureOf(zone, status, landRecord(grid));
+          const hint = `${zfpCall(zone, offices, tail)} Or c${pointCall(zone)}`;
+
+          expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+          expect(error.data).toMatchObject({
+            reason: 'zone_forecast_unavailable',
+            zoneId: zone,
+            upstreamStatus: status,
+            ...POINT,
+          });
+          expect(error.message).toContain(
+            `Zone "${zone}" exists, but the NWS zone forecast endpoint returned HTTP ${status} for it. (66, -159) is a point inside the zone.`,
+          );
+          expect(error.data?.recovery?.hint).toBe(hint);
+          // The argument the caller sends back reads as code, with no escapes inside it.
+          expect(text).toContain(`sections \`["${zone}"]\` and office ${offices}`);
+          // The forecast attempts, then the one probe the failure already cost.
+          expect(http.calls.map((c) => c.request.url)).toEqual([
+            ...Array(status === 500 ? 3 : 1).fill(forecastUrl(zone)),
+            recordUrl(zone),
+          ]);
+        },
+      );
+
+      it.each([
+        { zone: 'PMZ001', grid: 'PQE', label: 'an office that files no ZFP' },
+        { zone: 'PRZ001', grid: undefined, label: 'no gridIdentifier' },
+        { zone: 'PRZ001', grid: '', label: 'an empty gridIdentifier' },
+        { zone: 'PRZ001', grid: 7, label: 'a gridIdentifier that is a number' },
+        { zone: 'PRZ001', grid: 'S/U', label: 'a gridIdentifier that is not a location token' },
+      ])('gives the point alone for $label', async ({ zone, grid }) => {
+        const { error, text } = await failureOf(zone, 404, landRecord(grid));
+
+        expect(error.data).toMatchObject({ reason: 'zone_forecast_unavailable', ...POINT });
+        expect(error.data?.recovery?.hint).toBe(`C${pointCall(zone)}`);
+        expect(text).not.toContain('ZFP');
+        expect(JSON.stringify(error)).not.toContain('S/U');
+      });
+
+      it('gives the ZFP call alone for a record with no usable geometry', async () => {
+        const { error } = await failureOf('PRZ001', 404, { ...landRecord('SJU'), geometry: null });
+
+        expect(error.data).not.toHaveProperty('latitude');
+        expect(error.data).not.toHaveProperty('longitude');
+        expect(error.message).not.toContain('a point inside');
+        expect(error.data?.recovery?.hint).toBe(zfpCall('PRZ001', '"PR"'));
+      });
+
+      it('gives the contract recovery, the ZFP call first, when the record gives neither', async () => {
+        const { error } = await failureOf('PRZ001', 404, { ...landRecord(), geometry: null });
+        const recovery = contractRecovery(tools.getZoneForecastTool, 'zone_forecast_unavailable')!;
+
+        expect(error.data?.recovery?.hint).toBe(recovery);
+        expect(recovery.indexOf('nws_get_office_discussion')).toBeGreaterThan(-1);
+        expect(recovery.indexOf('nws_get_forecast with coordinates')).toBeGreaterThan(
+          recovery.indexOf('nws_get_office_discussion'),
+        );
+      });
+
+      it('never says NWS has no text forecast for the zone, on any hint or contract text', async () => {
+        const denies = /no (zone )?text (forecast|product)|has no zone forecast/i;
+        const { error } = await failureOf('PMZ001', 404, landRecord('PQE'));
+        const entry = tools.getZoneForecastTool.errors!.find(
+          (e) => e.reason === 'zone_forecast_unavailable',
+        )!;
+
+        for (const said of [
+          error.message,
+          error.data?.recovery?.hint,
+          entry.when,
+          entry.recovery,
+        ]) {
+          expect(said).not.toMatch(denies);
+        }
+        expect(entry.when).toContain('endpoint');
+      });
+
+      it('reaches the zone’s text forecast with the call its hint names', async () => {
+        const product = JSON.parse(
+          readFileSync(new URL('../fixtures/products/sew-zfp.json', import.meta.url), 'utf8'),
+        ) as { issuanceTime: string; productText: string };
+        const { error } = await failureOf('WAZ315', 404, landRecord('SEW'));
+        expect(error.data?.recovery?.hint).toContain(zfpCall('WAZ315', '"SEW"'));
+
+        const listUrl = `${API}/products/types/ZFP/locations/SEW`;
+        http.route(
+          route(listUrl, { '@graph': [{ id: 'zfp-sew-1' }] }),
+          route(`${API}/products/zfp-sew-1`, product),
+        );
+        const segment = await runToolContract(tools.getOfficeDiscussionTool, {
+          office: 'SEW',
+          product_type: 'ZFP',
+          sections: ['WAZ315'],
+        });
+
+        expect(segment.isError).toBeFalsy();
+        expect((segment.structuredContent as { productText: string }).productText).toContain(
+          'WAZ315',
+        );
+      });
+    });
   });
 
   describe('exhausted 5xx on other tools stays the baseline ServiceUnavailable', () => {

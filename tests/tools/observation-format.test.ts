@@ -392,6 +392,32 @@ function pinned(
   return text(overrides).replace(formatTimestamp(timestamp, timeZone), '<observed>');
 }
 
+describe('nws_get_observations format() — observation time (issue #99)', () => {
+  /** The line under the heading, which carries the conditions and the time. */
+  const observedLine = (overrides: Parameters<typeof text>[0]) => text(overrides).split('\n')[1];
+
+  it('gives the local time, the exact timestamp, then the station time zone', () => {
+    expect(observedLine({ timestamp: '2026-04-03T11:53:07+00:00' })).toMatch(
+      /^\*\*Partly Cloudy\*\* \| Observed: Fri, Apr 3(,| at) 4:53\sAM PDT \(2026-04-03T11:53:07\+00:00\) \| Station time zone: America\/Los_Angeles$/,
+    );
+  });
+
+  it('gives the time at its own offset, and no zone, when the station has none', () => {
+    expect(observedLine({ timeZone: null })).toMatch(
+      /Observed: Fri, Apr 3(,| at) 11:53 AM UTC\+00:00 \(2026-04-03T11:53:00\+00:00\)$/,
+    );
+  });
+
+  it('renders a timestamp that holds markup as literal text', () => {
+    // `Date` ignores parenthesized text, so this parses as an ordinary date.
+    const line = observedLine({ timestamp: '2026-04-03 (x [a](b) <i>)' });
+    expect(line).toContain(' (2026-04-03 (x \\[a\\](b) \\<i>)) | Station time zone:');
+    expect(observedLine({ timestamp: '[a](b)', timeZone: null })).toBe(
+      '**Partly Cloudy** | Observed: \\[a\\](b)',
+    );
+  });
+});
+
 describe('nws_get_observations format() — exact output', () => {
   it('pins a full report with gusts, heat index, and cloud layers', () => {
     expect(
@@ -414,7 +440,7 @@ describe('nws_get_observations format() — exact output', () => {
       }),
     ).toMatchInlineSnapshot(`
       "## Current Conditions — Seattle-Tacoma Intl (KSEA)
-      **Partly Cloudy** | Observed: <observed> (America/Los_Angeles)
+      **Partly Cloudy** | Observed: <observed> | Station time zone: America/Los_Angeles
 
       **Temperature:** 89°F (31.6°C)
       **Dewpoint:** 70°F (21.2°C)
@@ -473,7 +499,7 @@ describe('nws_get_observations format() — exact output', () => {
       }),
     ).toMatchInlineSnapshot(`
       "## Current Conditions — Seattle-Tacoma Intl (KSEA)
-      Observed: <observed> (America/Los_Angeles)
+      Observed: <observed> | Station time zone: America/Los_Angeles
 
       **Temperature:** 46°F (8°C)
       **Wind:** 180°, sustained not reported"
@@ -496,7 +522,7 @@ describe('nws_get_observations format() — exact output', () => {
       }),
     ).toMatchInlineSnapshot(`
       "## Current Conditions — Seattle-Tacoma Intl (KSEA)
-      **Light Rain** | Observed: <observed> (America/Los_Angeles)
+      **Light Rain** | Observed: <observed> | Station time zone: America/Los_Angeles
 
       **Temperature:** 56°F (13.3°C)
       **Dewpoint:** 54°F (12.2°C)
@@ -537,7 +563,7 @@ describe('nws_get_observations format() — exact output', () => {
       }),
     ).toMatchInlineSnapshot(`
       "## Current Conditions — Honolulu, Honolulu International Airport (PHNL)
-      **Mostly Cloudy** | Observed: <observed> (Pacific/Honolulu)
+      **Mostly Cloudy** | Observed: <observed> | Station time zone: Pacific/Honolulu
       **Station Elevation:** 5 m (16 ft)
       **Station Distance:** 1.2 km (0.7 mi) from the requested point
 
@@ -553,7 +579,7 @@ describe('nws_get_observations format() — exact output', () => {
       pinned({ windSpeedKmh: 11.1, windDirectionDeg: 359.6, windGustKmh: null }),
     ).toMatchInlineSnapshot(`
       "## Current Conditions — Seattle-Tacoma Intl (KSEA)
-      **Partly Cloudy** | Observed: <observed> (America/Los_Angeles)
+      **Partly Cloudy** | Observed: <observed> | Station time zone: America/Los_Angeles
 
       **Temperature:** 59°F (15°C)
       **Dewpoint:** 46°F (8°C)

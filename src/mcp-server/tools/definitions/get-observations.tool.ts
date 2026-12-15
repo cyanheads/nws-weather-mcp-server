@@ -303,8 +303,10 @@ export const getObservationsTool = tool('nws_get_observations', {
   },
 
   format: (result) => {
-    const zoneSuffix = result.timeZone ? ` (${escapeMarkdownInline(result.timeZone)})` : '';
-    const observed = `Observed: ${formatTimestamp(result.timestamp, result.timeZone)}${zoneSuffix}`;
+    const zoneSuffix = result.timeZone
+      ? ` | Station time zone: ${escapeMarkdownInline(result.timeZone)}`
+      : '';
+    const observed = `Observed: ${escapeMarkdownInline(formatTimestamp(result.timestamp, result.timeZone))}${zoneSuffix}`;
     // textDescription is empty during METAR gaps — omit the bold segment so the
     // header doesn't render a bare `****`.
     const conditions = result.textDescription

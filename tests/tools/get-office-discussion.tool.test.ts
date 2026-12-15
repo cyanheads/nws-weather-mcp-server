@@ -444,6 +444,22 @@ describe('nws_get_office_discussion — bounded output and sections (issue #50)'
     expect(data.available).toContain('WAZ315');
   });
 
+  it('says a neighboring office can file a fire zone when unknown_section fails on an FWF, and only then (issue #103)', async () => {
+    const neighbor =
+      "A few fire weather zones have their forecast in a neighboring office's FWF instead.";
+    const zfp = loadProduct('sew-zfp');
+    const mocked = { ...zfp, productCode: 'FWF' };
+
+    const fwf = await call(mocked, { product_type: 'FWF', sections: ['WAZ999'] });
+    expect(fwf.result.isError).toBe(true);
+    expect(fwf.text).toContain('FWF matches "WAZ999". Available sections: "WAZ');
+    expect(fwf.text).toContain(`). ${neighbor}`);
+
+    const other = await call(zfp, { product_type: 'ZFP', sections: ['WAZ999'] });
+    expect(other.result.isError).toBe(true);
+    expect(other.text).not.toContain('neighboring');
+  });
+
   it('fails with unknown_section when the product has no sections at all', async () => {
     const flat: OfficeDiscussionResult = {
       ...loadProduct('box-afd'),

@@ -24,15 +24,6 @@ import {
 import { getServerConfig } from '@/config/server-config.js';
 import { withCallDeadline } from './call-deadline.js';
 import { interiorPoint, parseAlertGeometry } from './interior-point.js';
-import {
-  isMarineProductType,
-  MARINE_FILING_LOCATIONS,
-  type MarineProductType,
-  type MarineZone,
-  marineForecastHint,
-  marineProductRoutes,
-  marineSectionsArgument,
-} from './marine-products.js';
 import { latestUgcExpiry, partitionProduct, partMatches } from './product-sections.js';
 import type {
   AffectedZone,
@@ -56,6 +47,16 @@ import {
   readSkyCoverLayer,
   readWindGustLayer,
 } from './wind-gust.js';
+import {
+  isMarineProductType,
+  landForecastHint,
+  MARINE_FILING_LOCATIONS,
+  type MarineProductType,
+  type MarineZone,
+  marineForecastHint,
+  marineProductRoutes,
+  sectionsArgument,
+} from './zone-products.js';
 
 const BASE_URL = 'https://api.weather.gov';
 const POINTS_CACHE_TTL_MS = 3_600_000; // 1 hour — grid cells and zone records rarely change
@@ -68,6 +69,12 @@ const REQUEST_TIMEOUT_MS = 10_000;
  * shared across every request, attempt, body read, and backoff inside it.
  */
 const BEST_EFFORT_TIMEOUT_MS = 8_000;
+
+/**
+ * Anchorage's forecast grids, which `/points` names as the office there. Anchorage files
+ * its ZFP under these codes, but its AFD and its office record are under `AFC`.
+ */
+const ANCHORAGE_GRIDS: ReadonlySet<string> = new Set(['AER', 'ALU']);
 
 const AMOUNT_LAYERS = ['quantitativePrecipitation', 'snowfallAmount', 'iceAccumulation'] as const;
 const amountLayerSchema = z.object({
@@ -187,8 +194,8 @@ function extractZoneCode(url: string): string {
  */
 const ZONE_URL_PATTERN = /\/zones\/([^/]+)\/([^/]+)\/?$/;
 
-/** Split an alert zone URL into its code and NWS zone type. */
-function parseAffectedZone(url: string): AffectedZone {
+/** Split a zone URL into its code and NWS zone type. */
+function parseZoneUrl(url: string): AffectedZone {
   const [, type, code] = ZONE_URL_PATTERN.exec(url) ?? [];
   // Not a zone URL — keep the value as the code and report the type as unknown
   // rather than guessing one the caller might act on.
@@ -222,7 +229,7 @@ const CANCELLED_MESSAGE = 'NWS API request cancelled — the caller disconnected
  * offshore marine zone's zone forecast. A coastal marine zone without a zone forecast
  * (Great Lakes, most Alaska, Guam, American Samoa) answers a generic `NotFound`
  * instead; coastal zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually serve one. Both
- * kinds usually have their text forecast in a marine product (`marine-products.ts`).
+ * kinds usually have their text forecast in a marine product (`zone-products.ts`).
  */
 const MARINE_FORECAST_NOT_SUPPORTED = 'MarineForecastNotSupported';
 
@@ -257,14 +264,21 @@ function readZoneRecordFields(record: unknown): ZoneRecordFields {
   };
 }
 
+/** A record's `gridIdentifier` when it is a location token; a product call takes nothing else. */
+function locationToken({ gridIdentifier }: ZoneRecordFields): string | undefined {
+  return gridIdentifier !== undefined && PATH_ID_PATTERN.test(gridIdentifier)
+    ? gridIdentifier
+    : undefined;
+}
+
 /**
  * A probed marine record as the marine product route reads it: an offshore record by
  * its zone prefix, a coastal one by its `gridIdentifier`. Undefined for a record whose
  * `gridIdentifier` is missing or not a location token, which routes nowhere.
  */
 function probedMarineZone(zoneId: string, record: ZoneRecordFields): MarineZone | undefined {
-  const { gridIdentifier } = record;
-  if (gridIdentifier === undefined || !PATH_ID_PATTERN.test(gridIdentifier)) return;
+  const gridIdentifier = locationToken(record);
+  if (gridIdentifier === undefined) return;
   return record.type === 'offshore'
     ? { kind: 'offshore', zoneId }
     : { kind: 'coastal', zoneId, gridIdentifier };
@@ -695,6 +709,8 @@ const pointsEnvelopeSchema = z.object({
     observationStations: z.string().nullish(),
     forecastZone: z.string().nullish(),
     county: z.string().nullish(),
+    // Unreadable reads as missing: it names one optional field, and the forecast stands without it.
+    fireWeatherZone: z.string().optional().catch(undefined),
     gridId: z.unknown().optional(),
     gridX: z.unknown().optional(),
     gridY: z.unknown().optional(),
@@ -786,6 +802,7 @@ async function resolvePoints(
   const place = relativeLocation.success ? relativeLocation.data.properties : undefined;
   const distanceFromCityKm =
     place?.distance === undefined ? null : Math.round(place.distance.value / 100) / 10;
+  const fireZone = parseZoneUrl(props.fireWeatherZone ?? '');
 
   const metadata: PointsMetadata = {
     kind: 'gridded',
@@ -807,6 +824,8 @@ async function resolvePoints(
     timeZone: gridded.timeZone,
     forecastZone,
     county: extractZoneCode(props.county ?? ''),
+    // Only a fire zone URL names one; the public zone, whose code can differ, never stands in.
+    fireWeatherZone: fireZone.type === 'fire' ? fireZone.code : null,
   };
 
   cache.set(key, metadata);
@@ -1116,7 +1135,7 @@ function mapAlertFeature(feature: z.infer<typeof alertFeatureSchema>): Alert {
       })),
     ),
     senderName: p.senderName,
-    affectedZones: (p.affectedZones ?? []).map(parseAffectedZone),
+    affectedZones: (p.affectedZones ?? []).map(parseZoneUrl),
     office: officeFromWmoHeading(firstParameter(parameters.WMOidentifier)),
     vtec: vtec.filter((entry): entry is string => typeof entry === 'string'),
     nwsHeadline: firstParameter(parameters.NWSheadline) ?? null,
@@ -1135,8 +1154,10 @@ function parseAlert(feature: unknown, url: string): Alert {
 /** Set the filters both alert endpoints accept on `url`, in NWS's casing. */
 function setAlertFilterParams(url: URL, params: AlertFilters): void {
   if (params.area) url.searchParams.set('area', params.area);
+  if (params.areas?.length) url.searchParams.set('area', params.areas.join(','));
   if (params.point) url.searchParams.set('point', params.point);
   if (params.zone) url.searchParams.set('zone', params.zone);
+  if (params.zones?.length) url.searchParams.set('zone', params.zones.join(','));
   // NWS accepts only the lowercase region_type, status, and message_type values
   // and only the uppercase marine region codes; a casing mismatch is a 400
   // enumeration error on both endpoints.
@@ -1466,6 +1487,7 @@ export interface ForecastResult {
     timeZone: string;
     forecastZone: string;
     county: string;
+    fireWeatherZone: string | null;
     distanceFromCityKm: number | null;
     bearingFromCity: string | null;
     gridElevationM: number | null;
@@ -1495,6 +1517,8 @@ export interface AlertSearchResult {
  */
 export interface AlertFilters {
   readonly area?: string | undefined;
+  /** Area codes searched together; NWS returns a message that affects several once. */
+  readonly areas?: readonly string[] | undefined;
   readonly certainty?: readonly string[] | undefined;
   /** CAP message type, `Alert`, `Update`, or `Cancel`; sent lowercased. */
   readonly message_type?: string | undefined;
@@ -1505,6 +1529,8 @@ export interface AlertFilters {
   readonly status?: string | undefined;
   readonly urgency?: readonly string[] | undefined;
   readonly zone?: string | undefined;
+  /** Zone codes searched together, as `areas` is; NWS ignores one it has no zone for. */
+  readonly zones?: readonly string[] | undefined;
 }
 
 /** A search of the active alerts. */
@@ -1524,6 +1550,18 @@ export interface AlertWindowQuery extends AlertFilters {
   /** Earliest `sent` to include (inclusive), as a date-time NWS accepts. */
   readonly start?: string | undefined;
 }
+
+/** `/zones?id=` answer: the code of each zone record, the one field the lookup reads. */
+const zoneCodeListSchema = z.object({
+  features: z.array(z.object({ properties: z.object({ id: z.string() }) })),
+});
+
+/** What NWS's zone list says of the codes asked about. */
+export type ZoneLookup =
+  /** `known` holds the codes NWS has a current zone for; it has none for any other code asked about. */
+  | { readonly status: 'read'; readonly known: ReadonlySet<string> }
+  /** The list did not arrive in time or was unusable, which says nothing about any code. */
+  | { readonly status: 'unread' };
 
 export interface ObservationResult {
   readonly observation: Observation;
@@ -1723,7 +1761,7 @@ export class NwsService {
     );
 
     const { forecast, gridElevationM } = parseForecastResponse(data, url);
-    // Distance and bearing ride the cached /points metadata, elevation this response: no request.
+    // The elevation is this response's; the rest ride the cached /points metadata: no request.
     const location = {
       city: points.city,
       state: points.state,
@@ -1731,6 +1769,7 @@ export class NwsService {
       timeZone: points.timeZone,
       forecastZone: points.forecastZone,
       county: points.county,
+      fireWeatherZone: points.fireWeatherZone,
       distanceFromCityKm: points.distanceFromCityKm,
       bearingFromCity: points.bearingFromCity,
       gridElevationM,
@@ -1811,6 +1850,41 @@ export class NwsService {
     if (params.end) url.searchParams.set('end', params.end);
     url.searchParams.set('limit', String(params.limit));
     return { alerts: await this.fetchAlerts(url, params.point, ctx) };
+  }
+
+  /**
+   * Which of `codes`, uppercase zone codes of the NWS shape, NWS has a current zone
+   * for. Both alert endpoints answer an unknown code as they answer a zone with no
+   * alerts, so this is how a search tells the two apart. One `/zones` request covers
+   * every zone type; it leaves out a code it has no record for, and gives a code
+   * that names a public and a fire zone two records. An optional side read: every
+   * upstream failure reads as `unread`, and the caller's cancellation propagates.
+   */
+  async lookUpZones(
+    codes: readonly string[],
+    ctx: Context,
+    callerSignal: AbortSignal,
+  ): Promise<ZoneLookup> {
+    const url = new URL(`${BASE_URL}/zones`);
+    url.searchParams.set('id', codes.join(','));
+    url.searchParams.set('include_geometry', 'false');
+    const href = url.toString();
+    const read = await readBestEffort(ctx, callerSignal, async (readCtx) =>
+      parseNwsPayload(
+        zoneCodeListSchema,
+        await nwsFetch(href, readCtx),
+        'NWS zone list response is unusable.',
+        href,
+      ),
+    );
+    if (!read.ok) {
+      ctx.log.info('Zone code lookup unavailable', { url: href, code: read.error.code });
+      return { status: 'unread' };
+    }
+    return {
+      status: 'read',
+      known: new Set(read.value.features.map((feature) => feature.properties.id)),
+    };
   }
 
   /**
@@ -2201,7 +2275,8 @@ export class NwsService {
    * the error message. Episodic types (SPS, HWO) are commonly empty for valid offices;
    * routine types (AFD, ZFP) are empty when the office files them under another location
    * code (Anchorage's ZFP lives under AER and ALU, not AFC). FWF is filed only under WFO
-   * codes, so an empty FWF list means the office issues none (e.g., AFC). The marine
+   * codes, so an empty FWF list means the office issues none (e.g., AFC). Those two
+   * Anchorage grid codes have no office record, so their error names AFC with no probe. The marine
    * types (CWF, NSH, GLF, OFF) are filed under lake and marine center codes as well as
    * WFO codes, which /offices does not know, so their empty list names where the type
    * is filed with no probe.
@@ -2254,6 +2329,24 @@ export class NwsService {
       if (!latest) {
         // A lake or marine center code is not an office, so /offices cannot settle it.
         if (marine) throw marineNotFiled(marine);
+        // nws_get_forecast gives a grid code as its office there, so sending the caller back for it would loop.
+        if (ANCHORAGE_GRIDS.has(office)) {
+          const discussion = 'retry with office "AFC" and product_type "AFD".';
+          throw notFound(
+            `No ${productType} is on file under location code "${office}", which is one of Anchorage's forecast grids, not an office code. Anchorage's own office code is "AFC".`,
+            {
+              office,
+              productType,
+              reason: 'no_products',
+              recovery: {
+                hint:
+                  productType === 'FWF'
+                    ? `Anchorage has no FWF on file: for fire weather alerts, call nws_search_alerts with the fire zone code as zone. For the forecast discussion, ${discussion}`
+                    : `For the forecast discussion, ${discussion}`,
+              },
+            },
+          );
+        }
         if (!(await this.probeRecord(`${BASE_URL}/offices/${office}`, deadlineCtx))) {
           throw unknownOffice();
         }
@@ -2335,11 +2428,11 @@ export class NwsService {
     // The tool's contract owns every recovery text below: each throw carries only
     // its reason, and the framework fills the matching contract hint, so there is
     // one copy rather than a second that drifts from the first. The exceptions name
-    // what the contract cannot: a point inside the zone for zone_forecast_unavailable,
-    // and the marine product that carries the zone for marine_forecast_unsupported.
+    // what the contract cannot: the ZFP that carries the zone and a point inside it for
+    // zone_forecast_unavailable, and the marine product for marine_forecast_unsupported.
     const zoneNotFound = () =>
       notFound(
-        `Zone "${zoneId}" is not an NWS forecast zone. Provide a forecast zone code (e.g., "WAZ315"). Forecast zone codes are returned by nws_get_forecast (the "forecastZone" field), nws_find_stations (the "forecastZone" column), and nws_search_alerts as "affectedZones" entries with type "forecast" — county zones have no text forecast product. A fire zone from an alert has its forecast in a segment of the office's Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the alert's "office" field, product_type "FWF", and sections set to the zone code.`,
+        `Zone "${zoneId}" is not an NWS forecast zone. Provide a forecast zone code (e.g., "WAZ315"). Forecast zone codes are returned by nws_get_forecast (the "forecastZone" field), nws_find_stations (the "forecastZone" column), and nws_search_alerts as "affectedZones" entries with type "forecast" — county zones have no text forecast product. A fire zone, from an alert or the "fireWeatherZone" field of nws_get_forecast, has its forecast in a segment of the office's Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the "office" field that came with the code, product_type "FWF", and sections set to the zone code.`,
         { zoneId, reason: 'zone_not_found' },
       );
     /**
@@ -2353,7 +2446,7 @@ export class NwsService {
       return marineForecastUnsupported(
         message,
         { zoneId, recovery: { hint: marineForecastHint(zoneId, routes) } },
-        { literals: [marineSectionsArgument(zoneId)] },
+        { literals: [sectionsArgument(zoneId)] },
       );
     };
     if (!PATH_ID_PATTERN.test(zoneId)) throw zoneNotFound();
@@ -2363,11 +2456,11 @@ export class NwsService {
       deadlineCtx.log.info('Fetching zone forecast', { zoneId });
 
       /**
-       * NWS types a 404 `NotFound` both for a valid zone with no text product and
-       * for a made-up zone with an unknown prefix, so that answer — like a 500 that
-       * outlives the retry budget, which some valid zones return on every attempt —
-       * is settled by probing the zone record, whose `type` also tells a land zone
-       * from a marine one. A zone that serves its forecast is never probed.
+       * NWS types a 404 `NotFound` both for a valid zone this endpoint serves no
+       * forecast for and for a made-up zone with an unknown prefix, so that answer —
+       * like a 500 that outlives the retry budget, which some valid zones return on
+       * every attempt — is settled by probing the zone record, whose `type` also tells
+       * a land zone from a marine one. A zone that serves its forecast is never probed.
        */
       let notFoundIsAmbiguous = false;
 
@@ -2416,14 +2509,16 @@ export class NwsService {
           throw marineZoneUnsupported(probedMarineZone(zoneId, zoneRecord));
         }
 
-        // The record's geometry yields a point for nws_get_forecast with no extra request;
-        // without one, the contract recovery stands.
+        // The endpoint's answer says nothing about the zone's other products. The record
+        // names where its ZFP is filed, and its geometry yields a point for
+        // nws_get_forecast, with no extra request; with neither, the contract recovery stands.
         const geometry =
           probed.body !== null && typeof probed.body === 'object' && 'geometry' in probed.body
             ? probed.body.geometry
             : undefined;
         const point = interiorPoint(geometry);
-        const unavailable = `Zone "${zoneId}" exists, but NWS has no text forecast for it — the forecast request returned HTTP ${status}.`;
+        const hint = landForecastHint(zoneId, locationToken(zoneRecord), point);
+        const unavailable = `Zone "${zoneId}" exists, but the NWS zone forecast endpoint returned HTTP ${status} for it.`;
         throw notFound(
           point
             ? `${unavailable} (${point.latitude}, ${point.longitude}) is a point inside the zone.`
@@ -2431,15 +2526,11 @@ export class NwsService {
           {
             zoneId,
             upstreamStatus: status,
-            ...(point && {
-              ...point,
-              recovery: {
-                hint: `Call nws_get_forecast with latitude ${point.latitude} and longitude ${point.longitude}, a point inside ${zoneId}, for its point forecast; NWS usually serves one where a zone has no zone text product.`,
-              },
-            }),
+            ...point,
+            ...(hint && { recovery: { hint } }),
             reason: 'zone_forecast_unavailable',
           },
-          { cause: error },
+          { cause: error, literals: [sectionsArgument(zoneId)] },
         );
       });
 
@@ -2496,14 +2587,11 @@ export class NwsService {
           zoneRecord = { type, gridIdentifier };
           this.zoneRecordCache.set(zoneId, zoneRecord);
         }
-        const { type, gridIdentifier } = zoneRecord;
-        const productType = ZONE_SOURCE_PRODUCT_TYPES.get(type);
-        // An upstream value bound for a URL path is held to the same token shape as a caller ID.
-        if (!productType || !gridIdentifier || !PATH_ID_PATTERN.test(gridIdentifier)) {
-          return { status: 'unlocated' };
-        }
-        located = { location: gridIdentifier, productType };
-        const productUrl = `${BASE_URL}/products/types/${productType}/locations/${gridIdentifier}/latest`;
+        const productType = ZONE_SOURCE_PRODUCT_TYPES.get(zoneRecord.type);
+        const location = locationToken(zoneRecord);
+        if (!productType || !location) return { status: 'unlocated' };
+        located = { location, productType };
+        const productUrl = `${BASE_URL}/products/types/${productType}/locations/${location}/latest`;
         const product = readTextProduct(
           await nwsFetch(productUrl, readCtx, SOURCE_CHECK_RETRIES),
           productUrl,

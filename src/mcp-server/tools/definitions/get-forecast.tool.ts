@@ -94,7 +94,7 @@ function periodLabel(name: string, startTime: string, timeZone: string): string 
 
 export const getForecastTool = tool('nws_get_forecast', {
   description:
-    'Get the weather forecast for a US location. Returns either named 12-hour periods (default) or hourly breakdowns.',
+    'Get the weather forecast for a US location. Returns either named 12-hour periods (default) or hourly breakdowns. location.fireWeatherZone names the fire weather zone at the point: for its fire weather forecast, call nws_get_office_discussion with location.office, product_type "FWF", and sections set to that code; some offices file no FWF.',
   annotations: { readOnlyHint: true },
   errors: [
     {
@@ -222,6 +222,12 @@ export const getForecastTool = tool('nws_get_forecast', {
         timeZone: z.string().describe('IANA time zone'),
         forecastZone: z.string().describe('Forecast zone code for chaining to nws_search_alerts'),
         county: z.string().describe('County zone code for chaining to nws_search_alerts'),
+        fireWeatherZone: z
+          .string()
+          .nullable()
+          .describe(
+            'Fire weather zone code (e.g., "CAZ288"), numbered separately from forecastZone, so the two can differ; pass it in sections to nws_get_office_discussion with this office and product_type "FWF" (some offices file no FWF, and a neighboring office files a few zones), or as zone to nws_search_alerts for fire weather alerts (county finds every kind). Null when NWS names none for the point',
+          ),
         distanceFromCityKm: z
           .number()
           .nullable()
@@ -457,6 +463,7 @@ export const getForecastTool = tool('nws_get_forecast', {
 
   format: (result) => {
     const loc = result.location;
+    const time = (value: string) => escapeMarkdownInline(formatTimestamp(value, loc.timeZone));
     // An unreadable city or state arrives as "", so the heading names only the parts NWS gave.
     const placeParts = [loc.city, loc.state].filter((part) => part !== '');
     const place =
@@ -470,10 +477,14 @@ export const getForecastTool = tool('nws_get_forecast', {
       loc.gridElevationM === null
         ? ''
         : ` | **Grid Elevation:** ${formatElevation(loc.gridElevationM)}`;
+    const fireZone =
+      loc.fireWeatherZone === null
+        ? ''
+        : ` | **Fire Weather Zone:** ${escapeMarkdownInline(loc.fireWeatherZone)}`;
     const lines = [
       heading,
-      `**Office:** ${escapeMarkdownInline(loc.office)} | **Time Zone:** ${escapeMarkdownInline(loc.timeZone)} | **Forecast Zone:** ${escapeMarkdownInline(loc.forecastZone)} | **County Zone:** ${escapeMarkdownInline(loc.county)}${elevation}`,
-      `**Generated:** ${formatTimestamp(result.generatedAt, loc.timeZone)} | **Updated:** ${result.updateTime === null ? 'not reported' : formatTimestamp(result.updateTime, loc.timeZone)}`,
+      `**Office:** ${escapeMarkdownInline(loc.office)} | **Time Zone:** ${escapeMarkdownInline(loc.timeZone)} | **Forecast Zone:** ${escapeMarkdownInline(loc.forecastZone)} | **County Zone:** ${escapeMarkdownInline(loc.county)}${fireZone}${elevation}`,
+      `**Generated:** ${time(result.generatedAt)} | **Updated:** ${result.updateTime === null ? 'not reported' : time(result.updateTime)}`,
       '',
     ];
 
@@ -490,9 +501,8 @@ export const getForecastTool = tool('nws_get_forecast', {
         p.dewpointC != null ? ` | **Dewpoint:** ${cToF(p.dewpointC)}°F (${p.dewpointC}°C)` : '';
       const gust = p.windGustKmh != null ? `, ${formatGust(p.windGustKmh)}` : '';
 
-      const timeRange = `${formatTimestamp(p.startTime, loc.timeZone)} → ${formatTimestamp(p.endTime, loc.timeZone)}`;
       lines.push(`### ${escapeMarkdownInline(p.name)} — ${escapeMarkdownInline(p.shortForecast)}`);
-      lines.push(`_${timeRange}_`);
+      lines.push(`_${time(p.startTime)} → ${time(p.endTime)}_`);
       const tempDual =
         p.temperatureUnit === 'F'
           ? `${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)} (${fToC(p.temperature)}°C)`

@@ -722,6 +722,143 @@ describe('nws_get_observation_history', () => {
   });
 
   // ---------------------------------------------------------------------------
+  // Windows that start before NWS's retention (issue #101)
+  // ---------------------------------------------------------------------------
+
+  describe('window starting before retention (issue #101)', () => {
+    /** The clock every case runs at, and that instant less the 7 days NWS keeps. */
+    const NOW = '2026-10-01T00:00:00Z';
+    const CUTOFF = '2026-09-24T00:00:00Z';
+    const RETENTION = `This window starts before ${CUTOFF}, about as far back as NWS keeps a station's observations (7 days), so observations before then may be missing from it.`;
+    const TWO_WEEKS_BACK = '2026-09-17T00:00:00Z';
+    const moreRemain = (shown: number, oldest: string) =>
+      `Returned ${shown} observations, the page limit; older observations remain in this window. Pass nextCursor back as cursor to continue from before ${oldest}.`;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date(NOW));
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('returns the rows NWS still has and says earlier ones may be missing, on both surfaces', async () => {
+      const all = history(12);
+      http.route(stationRoute(), observationsRoute(all));
+
+      const { data, text } = successOf(
+        await runToolContract(tool, {
+          station_id: 'KSEA',
+          start: TWO_WEEKS_BACK,
+          end: '2026-09-30T18:00:00Z',
+          limit: 499,
+        }),
+      );
+
+      expect(data.observations.map((o) => o.timestamp)).toEqual(all);
+      expect(data).not.toHaveProperty('nextCursor');
+      expect(data.notice).toBe(RETENTION);
+      expect(text).toContain(RETENTION);
+    });
+
+    it('carries the sentence on every page of a walk, beside the continuation guidance', async () => {
+      const all = history(23);
+      http.route(stationRoute(), observationsRoute(all));
+
+      const pages = [
+        successOf(
+          await runToolContract(tool, { station_id: 'KSEA', start: TWO_WEEKS_BACK, limit: 10 }),
+        ),
+      ];
+      while (pages.at(-1)!.data.nextCursor) {
+        pages.push(
+          // The cursor alone: a continued page reads the window's start from it.
+          successOf(
+            await runToolContract(tool, {
+              station_id: 'KSEA',
+              cursor: pages.at(-1)!.data.nextCursor!,
+            }),
+          ),
+        );
+      }
+
+      const notices = [
+        `${RETENTION} ${moreRemain(10, all[9]!)}`,
+        `${RETENTION} ${moreRemain(10, all[19]!)}`,
+        RETENTION,
+      ];
+      expect(pages.map((page) => page.data.observations.length)).toEqual([10, 10, 3]);
+      expect(pages.map((page) => page.data.notice)).toEqual(notices);
+      for (const [i, page] of pages.entries()) expect(page.text).toContain(notices[i]);
+    });
+
+    it('composes the clamp, the retention sentence, and the continuation guidance in that order', async () => {
+      const all = history(600);
+      http.route(stationRoute(), observationsRoute(all));
+
+      const { data, text } = successOf(
+        await runToolContract(tool, { station_id: 'KSEA', start: TWO_WEEKS_BACK, limit: 500 }),
+      );
+
+      const notice = `Requested limit 500 exceeds the per-page cap of 499; this page holds up to 499. ${RETENTION} ${moreRemain(499, all[498]!)}`;
+      expect(data.notice).toBe(notice);
+      expect(text).toContain(notice);
+    });
+
+    it.each([
+      [
+        'a first page',
+        { start: TWO_WEEKS_BACK, end: '2026-09-18T00:00:00Z' },
+        `No observations from KSEA between ${TWO_WEEKS_BACK} and 2026-09-18T00:00:00Z. NWS keeps about the last 7 days of a station's observations, so move the window inside that range, or omit start and end for the latest.`,
+      ],
+      [
+        'a continued page',
+        {
+          cursor: encodeCursor({
+            offset: 0,
+            limit: 5,
+            start: TWO_WEEKS_BACK,
+            end: '2026-09-18T00:00:00Z',
+          }),
+        },
+        `No observations remain between ${TWO_WEEKS_BACK} and 2026-09-18T00:00:00Z — that is the end of KSEA's history in this window. NWS keeps about the last 7 days of a station's observations.`,
+      ],
+    ])('names retention once on %s that comes back empty', async (_label, args, notice) => {
+      http.route(stationRoute(), observationsRoute(history(5)));
+
+      const { data, text } = successOf(
+        await runToolContract(tool, { station_id: 'KSEA', ...args }),
+      );
+
+      expect(data.observations).toEqual([]);
+      expect(data.notice).toBe(notice);
+      expect(text).toContain(notice);
+      expect(text).not.toContain('This window starts before');
+    });
+
+    it.each([
+      ['no start', {}],
+      ['a start two days back', { start: '2026-09-29T00:00:00Z' }],
+      ['a start exactly 7 days back', { start: CUTOFF }],
+      ['an end and no start', { end: '2026-09-30T18:00:00Z' }],
+    ])('adds nothing to a page with rows on %s', async (_label, args) => {
+      const all = history(12);
+      http.route(stationRoute(), observationsRoute(all));
+
+      const whole = successOf(await runToolContract(tool, { station_id: 'KSEA', ...args }));
+      const paged = successOf(
+        await runToolContract(tool, { station_id: 'KSEA', ...args, limit: 5 }),
+      );
+
+      expect(whole.data.observations).toHaveLength(12);
+      expect(whole.data).not.toHaveProperty('notice');
+      expect(paged.data.notice).toBe(moreRemain(5, all[4]!));
+      expect(whole.text + paged.text).not.toContain('This window starts before');
+    });
+  });
+
+  // ---------------------------------------------------------------------------
   // Oversized limit (issues #53, #88)
   // ---------------------------------------------------------------------------
 
@@ -1266,8 +1403,37 @@ describe('nws_get_observation_history', () => {
       expect(data.stationName).toBe('No Zone Station');
       expect(text).toContain('**Station time zone:** Not available');
       // No zone to convert into, so the time renders at its own offset.
-      expect(formatTimestamp(ts!, null)).toMatch(/12:00 PM UTC\+00:00$/);
-      expect(text).toContain(`| ${formatTimestamp(ts!, null)} |`);
+      expect(text).toMatch(
+        /^\| Wed, Sep 30(,| at) 12:00 PM UTC\+00:00 \(2026-09-30T12:00:00\+00:00\) \|/m,
+      );
+    });
+
+    it('gives each row the station’s local time and the exact timestamp (issue #99)', async () => {
+      const all = ['2026-10-01T02:53:07+00:00', '2026-09-30T18:53:00+00:00'];
+      http.route(stationRoute(), observationsRoute(all));
+
+      const { data, text } = successOf(await runToolContract(tool, { station_id: 'KSEA' }));
+
+      expect(data.observations.map((o) => o.timestamp)).toEqual(all);
+      expect(text).toMatch(
+        /^\| Wed, Sep 30(,| at) 7:53\sPM PDT \(2026-10-01T02:53:07\+00:00\) \|.*\n\| Wed, Sep 30(,| at) 11:53\sAM PDT \(2026-09-30T18:53:00\+00:00\) \|/m,
+      );
+    });
+
+    it('escapes a timestamp that holds markup once, so the row keeps its cells (issue #99)', async () => {
+      // `Date` ignores parenthesized text, so this parses as an ordinary date.
+      const hostile = '2026-09-30 (a|b [x](y) <i>)';
+      http.route(stationRoute(), {
+        match: (request: Request) => new URL(request.url).pathname === LIST_PATH,
+        respond: () => json({ features: [observationFeature(hostile)] }),
+      });
+
+      const { data, text } = successOf(await runToolContract(tool, { station_id: 'KSEA' }));
+
+      expect(data.observations[0]!.timestamp).toBe(hostile);
+      const row = text.split('\n').find((line) => line.includes('2026-09-30 ('))!;
+      expect(row).toContain(' (2026-09-30 (a\\|b \\[x\\](y) \\<i>)) |');
+      expect(row.slice(1, -1).split(/(?<!\\)\|/)).toHaveLength(14);
     });
 
     it('returns each raw report verbatim and renders it as one code-span cell, keeping every row at 14 cells (issue #83)', async () => {

@@ -16,7 +16,7 @@ import {
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MutableAlertGeometry } from '@/services/nws/interior-point.js';
-import type { AlertSearchResult, NwsService } from '@/services/nws/nws-service.js';
+import type { AlertSearchResult, NwsService, ZoneLookup } from '@/services/nws/nws-service.js';
 import { windowAlertMessages } from '../fixtures/nws-responses.js';
 import { type RecordedCount, recordCounters } from '../helpers/counter-recorder.js';
 import { fakeTimeoutSignals } from '../helpers/fake-timeout-signals.js';
@@ -32,12 +32,14 @@ const mockSearchAlertWindow =
   vi.fn<(params: WindowParams, ctx: unknown) => Promise<AlertSearchResult>>();
 const mockMatchAlertEventTypes =
   vi.fn<(terms: readonly string[], ctx: unknown) => Promise<readonly string[]>>();
+const mockLookUpZones = vi.fn<(codes: readonly string[]) => Promise<ZoneLookup>>();
 
 vi.mock('@/services/nws/nws-service.js', () => ({
   getNwsService: () => ({
     searchAlerts: mockSearchAlerts,
     searchAlertWindow: mockSearchAlertWindow,
     matchAlertEventTypes: mockMatchAlertEventTypes,
+    lookUpZones: mockLookUpZones,
   }),
 }));
 
@@ -82,11 +84,19 @@ function makeAlert(overrides: Partial<AlertOutput> = {}): AlertOutput {
   };
 }
 
+/** Text of every content block — what a format()-only client reads. */
+const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+  result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
+
 describe('nws_search_alerts extended', () => {
   beforeEach(() => {
     mockSearchAlerts.mockReset();
     mockSearchAlertWindow.mockReset();
     mockMatchAlertEventTypes.mockReset();
+    // Every code is one NWS has a zone for, unless a test answers otherwise.
+    mockLookUpZones
+      .mockReset()
+      .mockImplementation(async (codes) => ({ status: 'read', known: new Set(codes) }));
   });
 
   describe('point validation edge cases', () => {
@@ -224,7 +234,7 @@ describe('nws_search_alerts extended', () => {
 
       expect(mockSearchAlerts).toHaveBeenCalledWith(
         expect.objectContaining({ zone: 'WAZ558' }),
-        ctx,
+        expect.anything(),
       );
     });
 
@@ -268,7 +278,7 @@ describe('nws_search_alerts extended', () => {
 
       expect(mockSearchAlerts).toHaveBeenCalledWith(
         expect.objectContaining({ zone: 'WAZ315' }),
-        ctx,
+        expect.anything(),
       );
       expect(getEnrichment(ctx).appliedFilters).toContain('zone=WAZ315');
     });
@@ -282,7 +292,7 @@ describe('nws_search_alerts extended', () => {
 
       expect(mockSearchAlerts).toHaveBeenCalledWith(
         expect.objectContaining({ zone: 'WAC033' }),
-        ctx,
+        expect.anything(),
       );
     });
   });
@@ -300,7 +310,7 @@ describe('nws_search_alerts extended', () => {
           message: expect.stringContaining('Invalid zone'),
           data: {
             reason: 'invalid_zone',
-            recovery: { hint: expect.stringContaining('WAZ558') },
+            recovery: { hint: expect.stringContaining('(e.g., "WAZ315", "WAC033")') },
           },
         },
       });
@@ -341,10 +351,12 @@ describe('nws_search_alerts extended', () => {
       expect(mockSearchAlerts).not.toHaveBeenCalled();
     });
 
-    it('lets a well-formed zone with no matching upstream zone through to a clean empty search', async () => {
+    it('lets a well-formed zone NWS has no record of through to a success that says so (issues #20, #98)', async () => {
       // WAZ999 is a real prefix with no such zone: NWS answers 200 with zero
-      // features. The local shape check must not turn that into an error.
+      // features. The local shape check must not turn that into an error, and
+      // the empty result must not read as an all-clear.
       mockSearchAlerts.mockResolvedValueOnce({ alerts: [] });
+      mockLookUpZones.mockResolvedValueOnce({ status: 'read', known: new Set() });
 
       const ctx = createMockContext({ tenantId: 'test', errors: searchAlertsTool.errors });
       const input = searchAlertsTool.input.parse({ zone: 'WAZ999' });
@@ -353,12 +365,13 @@ describe('nws_search_alerts extended', () => {
       expect(result.alerts).toHaveLength(0);
       expect(mockSearchAlerts).toHaveBeenCalledWith(
         expect.objectContaining({ zone: 'WAZ999' }),
-        ctx,
+        expect.anything(),
       );
       const enrichment = getEnrichment(ctx);
       expect(enrichment.totalCount).toBe(0);
       expect(enrichment.appliedFilters).toContain('zone=WAZ999');
-      expect(enrichment.notice).toContain('No active alerts matched');
+      expect(enrichment.notice).toContain('NWS has no current zone with code WAZ999');
+      expect(enrichment.notice).not.toContain('matched');
     });
 
     it('applies the shape check to the normalized value, so a padded lowercase zone is salvaged', async () => {
@@ -370,16 +383,12 @@ describe('nws_search_alerts extended', () => {
 
       expect(mockSearchAlerts).toHaveBeenCalledWith(
         expect.objectContaining({ zone: 'WAZ558' }),
-        ctx,
+        expect.anything(),
       );
     });
   });
 
   describe('blank optional filters (issues #30, #46)', () => {
-    /** Text of every content block — what a format()-only client reads. */
-    const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
-      result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
-
     it.each([
       ['area', { area: '   ' }],
       ['point', { point: '' }],
@@ -2201,7 +2210,7 @@ describe('nws_search_alerts extended', () => {
       expect(surfaces.data).not.toHaveProperty('nextCursor');
       expect(surfaces.data).toMatchObject({ shown: 0, notice, window: WINDOW });
       expect(surfaces.text).toContain(
-        `No alert messages issued between ${WINDOW.start} and ${WINDOW.end} matched.`,
+        `No alert messages issued between ${WINDOW.start} and ${WINDOW.end} were returned.`,
       );
       expect(surfaces.text).toContain(`> ${notice}`);
     });
@@ -2590,6 +2599,70 @@ describe('nws_search_alerts extended', () => {
 
       const enrichment = getEnrichment(ctx);
       expect(enrichment.appliedFilters).toContain('urgency=Immediate');
+    });
+  });
+
+  describe('urgency Unknown (issue #104)', () => {
+    it('filters an active search by urgency Unknown and echoes it on both surfaces', async () => {
+      const heartbeat = makeAlert({ urgency: 'Unknown', status: 'Test' });
+      mockSearchAlerts.mockResolvedValueOnce({ alerts: [heartbeat] });
+
+      const result = await runToolContract(searchAlertsTool, {
+        status: 'Test',
+        urgency: ['Unknown'],
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockSearchAlerts).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'Test', urgency: ['Unknown'] }),
+        expect.anything(),
+      );
+      expect(result.structuredContent).toMatchObject({
+        alerts: [{ urgency: 'Unknown' }],
+        appliedFilters: 'urgency=Unknown, status=Test',
+      });
+      expect(textOf(result)).toContain('**Filters:** `urgency=Unknown, status=Test`');
+      expect(textOf(result)).toContain('**Urgency:** Unknown');
+    });
+
+    it('filters a window by urgency Unknown, and nextCursor carries it to the next page', async () => {
+      const start = new Date(Date.now() - 3_600_000).toISOString();
+      mockSearchAlertWindow.mockResolvedValue({
+        alerts: ['urn:test:1', 'urn:test:2'].map((id, index) =>
+          makeAlert({
+            id,
+            urgency: 'Unknown',
+            sent: new Date(Date.parse(start) + (2 - index) * 60_000).toISOString(),
+          }),
+        ),
+      });
+
+      const first = await runToolContract(searchAlertsTool, {
+        urgency: ['Unknown', 'Immediate'],
+        start,
+        limit: 1,
+      });
+      const { nextCursor } = first.structuredContent as { nextCursor: string };
+      const second = await runToolContract(searchAlertsTool, { cursor: nextCursor });
+
+      expect(second.isError).toBeFalsy();
+      expect(mockSearchAlertWindow.mock.calls.map(([params]) => params.urgency)).toEqual([
+        ['Unknown', 'Immediate'],
+        ['Unknown', 'Immediate'],
+      ]);
+      expect((second.structuredContent as { appliedFilters: string }).appliedFilters).toContain(
+        'urgency=Unknown, Immediate',
+      );
+    });
+
+    it.each(['unknown', 'UNKNOWN', 'None'])('still rejects the spelling %s', async (urgency) => {
+      const result = await runToolContract(searchAlertsTool, { urgency: [urgency] } as never);
+
+      expect(result.isError).toBe(true);
+      expect(
+        (result.structuredContent as { error: { data?: { reason?: string } } }).error.data?.reason,
+      ).toBe('invalid_arguments');
+      expect(mockSearchAlerts).not.toHaveBeenCalled();
     });
   });
 });

@@ -39,6 +39,11 @@ export interface DateTime {
   readonly text: string;
 }
 
+/** An instant as a compact canonical UTC date-time. */
+export function utcDateTime(epochMs: number): string {
+  return new Date(epochMs).toISOString().replace('.000Z', 'Z');
+}
+
 /**
  * Parse a well-formed, calendar-valid date-time, or return undefined. `Date` rolls
  * an out-of-range component into the next unit (Feb 30 reads as Mar 2), so every

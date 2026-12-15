@@ -194,7 +194,7 @@ describe('nws_search_alerts', () => {
       data: { reason: 'mutually_exclusive_filters' },
     });
     await expect(result).rejects.toThrow(
-      'only one of area, point, zone, region_type, or region is allowed',
+      'only one of area, areas, point, zone, zones, region_type, or region is allowed',
     );
     expect(mockSearchAlerts).not.toHaveBeenCalled();
   });
@@ -273,7 +273,11 @@ describe('nws_search_alerts', () => {
     it('renders fallback message for empty results', () => {
       const blocks = searchAlertsTool.format!({ alerts: [] });
       const text = (blocks[0] as { type: 'text'; text: string }).text;
-      expect(text).toContain('No active alerts matched');
+      // format() cannot see whether the search named a zone NWS has no record of,
+      // so it never says that nothing matched (issue #98).
+      expect(text).toBe(
+        'No active alerts were returned. See the notice below for what that means and what to try next.',
+      );
     });
 
     it('renders alert details', () => {
@@ -815,10 +819,10 @@ describe('nws_search_alerts', () => {
     );
 
     it.each(WINDOWS)(
-      'says no message issued in a window searched with %s matched, never that no active alert did',
+      'says no message issued in a window searched with %s was returned, never that no active alert was',
       (_label, window, words) => {
         expect(render({ alerts: [], window })).toBe(
-          `No alert messages issued ${words} matched. See the enrichment block below for filters and recovery guidance.`,
+          `No alert messages issued ${words} were returned. See the notice below for what that means and what to try next.`,
         );
         expect(render({ alerts: [], window })).not.toContain('active');
       },

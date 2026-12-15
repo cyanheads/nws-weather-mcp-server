@@ -24,7 +24,7 @@ const WALL_CLOCK_FORMAT = new Intl.DateTimeFormat('en-US', {
 
 /**
  * Primary IANA time zone for each US state, territory, and DC. NWS zone codes
- * use a 2-letter state prefix (e.g., `WAZ558`, `OKC033`); the prefix is what
+ * use a 2-letter state prefix (e.g., `WAZ315`, `OKC033`); the prefix is what
  * we look up here. States that span multiple zones (e.g., FL, ID, IN, KS, KY,
  * MI, ND, NE, OR, SD, TN, TX) resolve to their predominant zone — the
  * approximation is acceptable for display purposes since the alert's full
@@ -94,7 +94,7 @@ const ZONE_CODE_RE = /^([A-Z]{2})[ZC]\d{3}$/;
 /**
  * Derive a representative IANA timezone from an NWS zone or county code.
  *
- * @param zoneCode - NWS zone (`WAZ558`) or county code (`WAC033`).
+ * @param zoneCode - NWS zone (`WAZ315`) or county code (`WAC033`).
  * @returns The state's primary IANA zone, or `undefined` when the code is
  *   missing, malformed, or its state prefix isn't in the map.
  */
@@ -271,9 +271,10 @@ export function formatCloudLayers(
     .join(', ');
 }
 
-function formatTimestampWithOffset(iso: string): string {
+/** The wall clock an ISO 8601 timestamp states, at its own offset; undefined when it states none. */
+function formatStatedTime(iso: string): string | undefined {
   const match = ISO_WITH_OFFSET_RE.exec(iso);
-  if (!match) return iso;
+  if (!match) return;
 
   const [, year, month, day, hour, minute, offset] = match;
   const wallClock = new Date(
@@ -283,24 +284,33 @@ function formatTimestampWithOffset(iso: string): string {
   return `${WALL_CLOCK_FORMAT.format(wallClock)} ${zone}`;
 }
 
-/** Format an ISO 8601 timestamp as a short human-readable string. */
+/**
+ * Format an ISO 8601 timestamp as its time in `timeZone`, or at its own offset without
+ * one, followed by the value exactly as given:
+ * `Mon, Dec 14, 8:53 PM EST (2026-12-15T01:53:32+00:00)`. The local time drops the
+ * seconds and the year, so the value is what a text-only reader passes back as a
+ * search time. A value with no readable time, or with no offset and no `timeZone`,
+ * comes back alone.
+ *
+ * The result is plain text holding an upstream value, and one that parses can still
+ * hold markup (`Date` ignores parenthesized text): the caller escapes it.
+ */
 export function formatTimestamp(iso: string, timeZone?: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
 
-  if (!timeZone) {
-    return formatTimestampWithOffset(iso);
-  }
-
-  return d.toLocaleString('en-US', {
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: '2-digit',
-    timeZone,
-    timeZoneName: 'short',
-  });
+  const local = timeZone
+    ? d.toLocaleString('en-US', {
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone,
+        timeZoneName: 'short',
+      })
+    : formatStatedTime(iso);
+  return local === undefined ? iso : `${local} (${iso})`;
 }
 
 /**

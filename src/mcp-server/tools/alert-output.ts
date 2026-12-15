@@ -160,7 +160,7 @@ export const alertOutputSchema = z
       .array(
         z
           .object({
-            code: z.string().describe('Zone code, e.g. "WAZ558" (forecast) or "WAC033" (county)'),
+            code: z.string().describe('Zone code, e.g. "WAZ315" (forecast) or "WAC033" (county)'),
             type: z
               .string()
               .describe(
@@ -205,10 +205,11 @@ export function toAlertOutput(alert: Alert): AlertOutput {
  * Markdown lines for one alert, from its event heading through its recommended
  * actions. Times render in a named US zone derived from the first affected zone
  * code (PDT/CDT/EDT), like forecasts and observations, falling back to a numeric
- * UTC offset when no zone resolves.
+ * UTC offset when no zone resolves; the exact value follows each one.
  */
 export function alertMarkdownLines(alert: AlertOutput): string[] {
   const timeZone = zoneCodeToTimeZone(alert.affectedZones[0]?.code);
+  const time = (value: string) => escapeMarkdownInline(formatTimestamp(value, timeZone));
   const lines = [
     `### ${escapeMarkdownInline(alert.event)}`,
     `_ID: ${escapeMarkdownInline(alert.id)}_`,
@@ -220,23 +221,18 @@ export function alertMarkdownLines(alert: AlertOutput): string[] {
     `**Severity:** ${escapeMarkdownInline(alert.severity)} | **Urgency:** ${escapeMarkdownInline(alert.urgency)} | **Certainty:** ${escapeMarkdownInline(alert.certainty)}`,
   );
   lines.push(`**Area:** ${escapeMarkdownInline(alert.areaDesc)}`);
-  if (alert.onset) lines.push(`**Hazard onset:** ${formatTimestamp(alert.onset, timeZone)}`);
-  if (alert.ends) lines.push(`**Hazard ends:** ${formatTimestamp(alert.ends, timeZone)}`);
-  if (alert.expires) {
-    lines.push(`**Message valid until:** ${formatTimestamp(alert.expires, timeZone)}`);
-  }
+  if (alert.onset) lines.push(`**Hazard onset:** ${time(alert.onset)}`);
+  if (alert.ends) lines.push(`**Hazard ends:** ${time(alert.ends)}`);
+  if (alert.expires) lines.push(`**Message valid until:** ${time(alert.expires)}`);
   lines.push(
     `**Message type:** ${escapeMarkdownInline(alert.messageType)} | **Status:** ${escapeMarkdownInline(alert.status)}`,
   );
   lines.push(
-    `**Message sent:** ${formatTimestamp(alert.sent, timeZone)} | **Message effective:** ${formatTimestamp(alert.effective, timeZone)}`,
+    `**Message sent:** ${time(alert.sent)} | **Message effective:** ${time(alert.effective)}`,
   );
   if (alert.references.length > 0) {
     const priors = alert.references
-      .map(
-        (r) =>
-          `${escapeMarkdownInline(r.identifier)} (sent ${escapeMarkdownInline(formatTimestamp(r.sent, timeZone))})`,
-      )
+      .map((r) => `${escapeMarkdownInline(r.identifier)} (sent ${time(r.sent)})`)
       .join('; ');
     lines.push(`**Supersedes:** ${priors}`);
   }

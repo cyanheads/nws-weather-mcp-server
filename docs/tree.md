@@ -1,6 +1,6 @@
 # nws-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-13 21:44:42
+Generated on: 2026-12-15 13:42:46
 
 ```text
 nws-weather-mcp-server/
@@ -172,16 +172,17 @@ nws-weather-mcp-server/
 │   │       ├── date-time.ts
 │   │       ├── format-utils.ts
 │   │       ├── page-limit.ts
+│   │       ├── retention.ts
 │   │       └── unset-if-blank.ts
 │   ├── services/
 │   │   └── nws/
 │   │       ├── call-deadline.ts
 │   │       ├── interior-point.ts
-│   │       ├── marine-products.ts
 │   │       ├── nws-service.ts
 │   │       ├── product-sections.ts
 │   │       ├── types.ts
-│   │       └── wind-gust.ts
+│   │       ├── wind-gust.ts
+│   │       └── zone-products.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -229,11 +230,11 @@ nws-weather-mcp-server/
 │   │       ├── call-deadline.test.ts
 │   │       ├── forecast-amounts.test.ts
 │   │       ├── interior-point.test.ts
-│   │       ├── marine-products.test.ts
 │   │       ├── nws-service-extended.test.ts
 │   │       ├── nws-service.test.ts
 │   │       ├── product-sections.test.ts
-│   │       └── wind-gust.test.ts
+│   │       ├── wind-gust.test.ts
+│   │       └── zone-products.test.ts
 │   └── tools/
 │       ├── count-vocabulary.test.ts
 │       ├── date-time.test.ts
@@ -250,7 +251,9 @@ nws-weather-mcp-server/
 │       ├── observation-format.test.ts
 │       ├── office-discussion-extended.test.ts
 │       ├── page-limit.test.ts
+│       ├── retention.test.ts
 │       ├── search-alerts-extended.test.ts
+│       ├── search-alerts-zones.test.ts
 │       ├── search-alerts.tool.test.ts
 │       ├── security.test.ts
 │       ├── upstream-availability-contract.test.ts

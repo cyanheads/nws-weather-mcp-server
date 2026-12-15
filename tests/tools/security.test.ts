@@ -54,6 +54,7 @@ const mockForecastResult = {
     timeZone: 'America/Chicago',
     forecastZone: 'TXZ100',
     county: 'TXC001',
+    fireWeatherZone: null,
     distanceFromCityKm: null,
     bearingFromCity: null,
     gridElevationM: null,

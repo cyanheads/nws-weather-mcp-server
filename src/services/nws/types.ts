@@ -26,6 +26,8 @@ export interface GriddedPoint {
    * a point inside the place, null when NWS sends no distance in meters.
    */
   readonly distanceFromCityKm: number | null;
+  /** Fire weather zone code, e.g. `CAZ288`, its own numbering beside `forecastZone`; null when NWS names none. */
+  readonly fireWeatherZone: string | null;
   readonly forecastGridDataUrl: string | undefined;
   readonly forecastHourlyUrl: string;
   readonly forecastUrl: string;
@@ -116,7 +118,7 @@ export interface PrecipitationAmount {
  * know which codes chain into `nws_get_zone_forecast`.
  */
 export interface AffectedZone {
-  /** Zone code, e.g. `WAZ558` (forecast) or `WAC033` (county). */
+  /** Zone code, e.g. `WAZ315` (forecast) or `WAC033` (county). */
   readonly code: string;
   /**
    * NWS zone type from the `/zones/{type}/{code}` URL — `forecast`, `county`, or

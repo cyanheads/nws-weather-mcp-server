@@ -4,7 +4,7 @@ All notable changes to this project. Each entry links to its full per-version fi
 
 ## [0.13.1](changelog/0.13.x/0.13.1.md) — 2026-12-15
 
-nws_search_alerts searches several areas or zones in one request and notices zone codes NWS has no zone for; nws_get_forecast returns the fire weather zone; text times carry the exact NWS value; zone forecast, observation history, and office discussion errors point to the call that works.
+nws_search_alerts takes several areas or zones in one request and says when NWS has no zone with a searched code; nws_get_forecast returns the fire weather zone; times in text carry the exact value NWS gave; zone forecast and office discussion errors name the call to make instead; observation history says when a window starts before retention.
 
 ## [0.13.0](changelog/0.13.x/0.13.0.md) — 2026-12-13 · ⚠️ Breaking
 

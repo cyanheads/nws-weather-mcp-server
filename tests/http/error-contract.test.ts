@@ -11,6 +11,7 @@ import { ALERT_ID_INPUT_PATTERN } from '@/mcp-server/tools/definitions/get-alert
 import { HISTORY_STATION_ID_INPUT_PATTERN } from '@/mcp-server/tools/definitions/get-observation-history.tool.js';
 import { STATION_ID_INPUT_PATTERN } from '@/mcp-server/tools/definitions/get-observations.tool.js';
 import { OFFICE_INPUT_PATTERN } from '@/mcp-server/tools/definitions/get-office-discussion.tool.js';
+import { GAUGE_ID_INPUT_PATTERN } from '@/mcp-server/tools/definitions/get-river-forecast.tool.js';
 import { ZONE_ID_INPUT_PATTERN } from '@/mcp-server/tools/definitions/get-zone-forecast.tool.js';
 import {
   AREA_INPUT_PATTERN,
@@ -288,11 +289,17 @@ async function startHttpTestServer(
     getObservationHistoryTool,
     getObservationsTool,
     getOfficeDiscussionTool,
+    getRiverForecastTool,
     getZoneForecastTool,
     listAlertTypesTool,
     searchAlertsTool,
+    searchStormReportsTool,
   } = await import('@/mcp-server/tools/definitions/index.js');
   const { initNwsService } = await import('@/services/nws/nws-service.js');
+  const { initNwpsService } = await import('@/services/nwps/nwps-service.js');
+  const { initStormReportService } = await import(
+    '@/services/storm-reports/storm-report-service.js'
+  );
 
   const handle = await createApp({
     tools: [
@@ -302,6 +309,8 @@ async function startHttpTestServer(
       getObservationsTool,
       getObservationHistoryTool,
       findStationsTool,
+      getRiverForecastTool,
+      searchStormReportsTool,
       listAlertTypesTool,
       getOfficeDiscussionTool,
       getZoneForecastTool,
@@ -309,6 +318,8 @@ async function startHttpTestServer(
     resources: [alertTypesResource],
     setup() {
       initNwsService();
+      initNwpsService();
+      initStormReportService();
     },
   });
 
@@ -1382,7 +1393,22 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
         description: expect.any(String),
         default: 'AFD',
         type: 'string',
-        enum: ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF', 'CWF', 'NSH', 'GLF', 'OFF'],
+        enum: [
+          'AFD',
+          'HWO',
+          'ZFP',
+          'SPS',
+          'FWF',
+          'CWF',
+          'NSH',
+          'GLF',
+          'OFF',
+          'SWO',
+          'QPF',
+          'TWO',
+          'TCP',
+          'TCD',
+        ],
       });
       expect(discussion?.required).toEqual(['office']);
 
@@ -1534,6 +1560,13 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
           minLength: 1,
           served: ['waz315', ' WAZ315 ', 'WaZ315', 'pzz135'],
           refused: ['WA-315', 'wac033', 'WAZ31', '   '],
+        },
+        {
+          tool: 'nws_get_river_forecast',
+          field: 'gauge_id',
+          pattern: GAUGE_ID_INPUT_PATTERN,
+          served: ['MWEC1', ' mwec1 ', '11466800', 'USGS-11466800', 'usgs 11466800', '', '   '],
+          refused: ['MWEC-1', 'MW EC1', '../MWEC1', 'USGS--11466800', '.'],
         },
         {
           tool: 'nws_get_alert',
@@ -1689,6 +1722,12 @@ describe('declared error severities (issue #43)', () => {
         invalid_time_window: 'notice',
       },
       nws_find_stations: { out_of_scope: 'notice' },
+      nws_get_river_forecast: {
+        missing_input: 'notice',
+        gauge_not_found: 'notice',
+        rate_limited: 'warning',
+      },
+      nws_search_storm_reports: { out_of_scope: 'notice', unknown_event_type: 'notice' },
       nws_get_office_discussion: { no_products: 'notice', unknown_section: 'notice' },
       nws_get_zone_forecast: {
         zone_not_found: 'notice',

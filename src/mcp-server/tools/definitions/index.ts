@@ -10,6 +10,8 @@ export { getForecastTool } from './get-forecast.tool.js';
 export { getObservationHistoryTool } from './get-observation-history.tool.js';
 export { getObservationsTool } from './get-observations.tool.js';
 export { getOfficeDiscussionTool } from './get-office-discussion.tool.js';
+export { getRiverForecastTool } from './get-river-forecast.tool.js';
 export { getZoneForecastTool } from './get-zone-forecast.tool.js';
 export { listAlertTypesTool } from './list-alert-types.tool.js';
 export { searchAlertsTool } from './search-alerts.tool.js';
+export { searchStormReportsTool } from './search-storm-reports.tool.js';

@@ -1,7 +1,7 @@
 /**
  * @fileoverview Cross-tool contract for the paged tools' count vocabulary (issue #35):
  * `totalCount` is the pre-limit match count and `shown` is this response's count,
- * on every tool that pages. Per-tool tests pin the values; this pins that the three
+ * on every tool that pages. Per-tool tests pin the values; this pins that the
  * windowing tools declare the same two names, that the retired ones are gone, and
  * how the upstream-paged and unpaged tools fit the same vocabulary.
  * @module tests/tools/count-vocabulary
@@ -12,13 +12,17 @@ import { findStationsTool } from '@/mcp-server/tools/definitions/find-stations.t
 import { getAlertCountsTool } from '@/mcp-server/tools/definitions/get-alert-counts.tool.js';
 import { getForecastTool } from '@/mcp-server/tools/definitions/get-forecast.tool.js';
 import { getObservationHistoryTool } from '@/mcp-server/tools/definitions/get-observation-history.tool.js';
+import { getRiverForecastTool } from '@/mcp-server/tools/definitions/get-river-forecast.tool.js';
 import { searchAlertsTool } from '@/mcp-server/tools/definitions/search-alerts.tool.js';
+import { searchStormReportsTool } from '@/mcp-server/tools/definitions/search-storm-reports.tool.js';
 
 /** Every tool that windows a fetched collection and reports both counts. */
 const PAGED_TOOLS = [
   ['nws_get_forecast', getForecastTool],
   ['nws_find_stations', findStationsTool],
   ['nws_search_alerts', searchAlertsTool],
+  ['nws_search_storm_reports', searchStormReportsTool],
+  ['nws_get_river_forecast', getRiverForecastTool],
 ] as const;
 
 /**
@@ -116,6 +120,7 @@ describe('windowed alert searches report shown without totalCount (issue #81)', 
   it.each([
     ['nws_get_forecast', getForecastTool],
     ['nws_find_stations', findStationsTool],
+    ['nws_search_storm_reports', searchStormReportsTool],
   ] as const)('%s keeps totalCount required', (_name, tool) => {
     expect(tool.enrichment?.totalCount.safeParse(undefined).success).toBe(false);
   });

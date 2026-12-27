@@ -1,0 +1,104 @@
+{
+  "lid": "MWEC1",
+  "usgsId": "11466800",
+  "name": "Mark West Creek near Mirabel Heights",
+  "rfc": {
+    "abbreviation": "CNRFC",
+    "name": "California Nevada River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "MTR",
+    "name": "Monterey"
+  },
+  "state": {
+    "abbreviation": "CA",
+    "name": "California"
+  },
+  "county": "Sonoma",
+  "timeZone": "PST8PDT",
+  "latitude": 38.49407838,
+  "longitude": -122.8533258,
+  "pedts": {
+    "observed": "HGIRG",
+    "forecast": "HGIFZ"
+  },
+  "status": {
+    "observed": {
+      "primary": 53.55,
+      "primaryUnit": "ft",
+      "secondary": 3.83,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "action",
+      "validTime": "2026-12-27T16:45:00Z"
+    },
+    "forecast": {
+      "primary": 61.19,
+      "primaryUnit": "ft",
+      "secondary": -999,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "moderate",
+      "validTime": "2026-12-31T01:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": 65,
+        "flow": -9999
+      },
+      "moderate": {
+        "stage": 59,
+        "flow": -9999
+      },
+      "minor": {
+        "stage": 55,
+        "flow": -9999
+      },
+      "action": {
+        "stage": 50.5,
+        "flow": -9999
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": [
+      {
+        "stage": 65,
+        "statement": "Major Flooding.  Major roadway inundation on Trenton-Healdburg Road, Wohler Road in the vicinity of Mark West Creek, and Eastside Road.  Trenton-Healdsburg Road bridge over Mark West Creek flooded and/or backwatered.  Major flooding of lowest vineyards adjacent to channels, of approximately 5-10 feet deep or more.  Lower Windsor Creek also likely flooding."
+      },
+      {
+        "stage": 59,
+        "statement": "Moderate Flooding.  Trenton-Healdsburg Road begins to flood at lowest spots on right bank (north side).  Portions of Wohler Road downstream also likely flooded, including Wohler Road Bridge over Mark West Creek.  NWS will issue Flash Flood Warning, if not yet already issued."
+      },
+      {
+        "stage": 55,
+        "statement": "Minor Flooding.  More severe flooding occurring on adjacent agricultural lands and access roads.  NWS will issue an Urban/Small Stream Advisory, if not yet already issued."
+      },
+      {
+        "stage": 50.5,
+        "statement": "Action Stage.  Low-lying floodplain vineyards and agricultural land on both side of channel, mostly downstream of Trenton-Healdsburg Road, begin to flood."
+      }
+    ]
+  },
+  "normalThreshold": {
+    "value": 0,
+    "units": "ft"
+  },
+  "hydronotes": [],
+  "upstreamLid": "",
+  "downstreamLid": "",
+  "inService": {
+    "enabled": true,
+    "message": ""
+  },
+  "lowThreshold": null,
+  "forecastReliability": "Forecasts are issued routinely year-round."
+}

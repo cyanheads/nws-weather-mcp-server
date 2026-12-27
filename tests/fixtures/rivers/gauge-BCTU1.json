@@ -1,0 +1,112 @@
+{
+  "lid": "BCTU1",
+  "usgsId": "",
+  "name": "Big Cottonwood Creek near Salt Lake City",
+  "rfc": {
+    "abbreviation": "CBRFC",
+    "name": "Colorado Basin River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "SLC",
+    "name": "Salt Lake City"
+  },
+  "state": {
+    "abbreviation": "UT",
+    "name": "Utah"
+  },
+  "county": "Salt Lake",
+  "timeZone": "MST7MDT",
+  "latitude": 40.618611111111,
+  "longitude": -111.78111111111,
+  "pedts": {
+    "observed": "QRIRR",
+    "forecast": "QRIFE"
+  },
+  "status": {
+    "observed": {
+      "primary": 0.034,
+      "primaryUnit": "kcfs",
+      "secondary": 0.6,
+      "secondaryUnit": "ft",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T12:00:00Z"
+    },
+    "forecast": {
+      "primary": 0.034,
+      "primaryUnit": "kcfs",
+      "secondary": 0.6,
+      "secondaryUnit": "ft",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T18:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": 4.5,
+        "flow": 893
+      },
+      "moderate": {
+        "stage": 4.4,
+        "flow": 861
+      },
+      "minor": {
+        "stage": 4.2,
+        "flow": 798
+      },
+      "action": {
+        "stage": 3.5,
+        "flow": 593
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [
+        {
+          "occurredTime": "1982-09-26T00:00:00Z",
+          "stage": 4.8,
+          "flow": 1100,
+          "preliminary": "R",
+          "olddatum": false
+        },
+        {
+          "occurredTime": "1912-06-07T00:00:00Z",
+          "stage": 4.15,
+          "flow": 848,
+          "preliminary": "O",
+          "olddatum": true
+        }
+      ],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": [
+      {
+        "stage": 893,
+        "statement": "major flooding will occur all along Big Cottonwood Creek from the outlet of Big Cottonwood Canyon to the Jordan River. At these high flows, areas susceptible to bank erosion pose the highest risk of flood damage, and depending on the length of the flooding, damage will be variable."
+      },
+      {
+        "stage": 861,
+        "statement": "moderate flooding will occur in Murray Park and downstream areas of Big Cottonwood Creek. Many low lying residential areas along the river will receive flood damage."
+      },
+      {
+        "stage": 798,
+        "statement": "minor flooding will occur to areas adjacent to Big Cottonwood Creek. The main areas affected will be those most susceptible to bank erosion at higher flows, and those located close to the creek. The flooding will threaten those areas from the outlet of Big Cottonwood Creek to the Jordan River."
+      }
+    ]
+  },
+  "normalThreshold": null,
+  "hydronotes": [],
+  "upstreamLid": "",
+  "downstreamLid": "",
+  "inService": {
+    "enabled": true,
+    "message": ""
+  },
+  "lowThreshold": null,
+  "forecastReliability": "Forecasts are issued routinely year-round."
+}

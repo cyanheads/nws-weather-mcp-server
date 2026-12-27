@@ -1,0 +1,54 @@
+{
+  "pedts": "HGIFF",
+  "issuedTime": "2026-12-27T14:04:00Z",
+  "wfo": "TAE",
+  "timeZone": "EST5EDT",
+  "primaryName": "Stage",
+  "primaryUnits": "ft",
+  "secondaryName": "Flow",
+  "secondaryUnits": "kcfs",
+  "data": [
+    {
+      "validTime": "2026-12-27T18:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 19.1,
+      "secondary": 11.8
+    },
+    {
+      "validTime": "2026-12-28T00:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 19.3,
+      "secondary": 12
+    },
+    {
+      "validTime": "2026-12-28T06:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 19.5,
+      "secondary": 12.3
+    },
+    {
+      "validTime": "2026-12-28T12:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 19.8,
+      "secondary": 12.6
+    },
+    {
+      "validTime": "2026-12-28T18:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 20.1,
+      "secondary": 13
+    },
+    {
+      "validTime": "2027-01-01T06:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 24.9,
+      "secondary": 19.8
+    },
+    {
+      "validTime": "2027-01-01T12:00:00Z",
+      "generatedTime": "2026-12-27T14:09:19Z",
+      "primary": 25.4,
+      "secondary": 20.7
+    }
+  ]
+}

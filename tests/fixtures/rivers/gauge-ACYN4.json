@@ -1,0 +1,124 @@
+{
+  "lid": "ACYN4",
+  "usgsId": "",
+  "name": "New Jersey Atlantic Coast at Atlantic City (ocean front) (IN MLLW)",
+  "rfc": {
+    "abbreviation": "MARFC",
+    "name": "Middle Atlantic River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "PHI",
+    "name": "Mount Holly"
+  },
+  "state": {
+    "abbreviation": "NJ",
+    "name": "New Jersey"
+  },
+  "county": "Atlantic",
+  "timeZone": "EST5EDT",
+  "latitude": 39.3567,
+  "longitude": -74.4183,
+  "pedts": {
+    "observed": "HMIRG",
+    "forecast": "HMIFE"
+  },
+  "status": {
+    "observed": {
+      "primary": 3.01,
+      "primaryUnit": "ft",
+      "secondary": -999,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T17:36:00Z"
+    },
+    "forecast": {
+      "primary": 7.7,
+      "primaryUnit": "ft",
+      "secondary": -999,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "moderate",
+      "validTime": "2026-12-28T16:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": 8,
+        "flow": -9999
+      },
+      "moderate": {
+        "stage": 7,
+        "flow": -9999
+      },
+      "minor": {
+        "stage": 6,
+        "flow": -9999
+      },
+      "action": {
+        "stage": -9999,
+        "flow": -9999
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [
+        {
+          "occurredTime": "1992-12-11T00:00:00Z",
+          "stage": 8.98,
+          "flow": 0,
+          "preliminary": "R",
+          "olddatum": false
+        },
+        {
+          "occurredTime": "1944-09-14T00:00:00Z",
+          "stage": 8.84,
+          "flow": -9999,
+          "preliminary": "O",
+          "olddatum": false
+        }
+      ],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": [
+      {
+        "stage": 8.98,
+        "statement": "(Mean Lower Low Water (MLLW)) The level reached on December 11, 1992. "
+      },
+      {
+        "stage": 8.84,
+        "statement": "(MLLW) The level reached during the hurricane of September 14, 1944. "
+      },
+      {
+        "stage": 8.76,
+        "statement": "(MLLW) The level reached during Post Tropical Cyclone Sandy on October 29, 2012. "
+      }
+    ]
+  },
+  "normalThreshold": {
+    "value": 0,
+    "units": "ft"
+  },
+  "hydronotes": [
+    {
+      "statement": "<style type=\"text/css\">.style1 { background-color: #FFFF00;}</style>\r\nDuring a Tropical Storm or Hurricane Watch or Warning, inundation mapping provided by the \r\n<a href=\"http://www.nhc.noaa.gov/\"><span class=\"style1\">National Hurricane Center</span> </a>reflects a reasonable worst case scenario.  The experimental forecast above is the total water forecast that is expected to occur.",
+      "effective": "0101",
+      "expiration": "1231"
+    }
+  ],
+  "upstreamLid": "",
+  "downstreamLid": "",
+  "inService": {
+    "enabled": true,
+    "message": ""
+  },
+  "lowThreshold": {
+    "units": "ft",
+    "value": -2
+  },
+  "forecastReliability": "Forecasts are issued routinely year-round."
+}

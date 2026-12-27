@@ -1,0 +1,118 @@
+{
+  "lid": "ALSQ9",
+  "usgsId": "",
+  "name": "Alsek River above Bates River-Yukon Territory",
+  "rfc": {
+    "abbreviation": "APRFC",
+    "name": "Alaska Pacific River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "AJK",
+    "name": "Juneau"
+  },
+  "state": {
+    "abbreviation": "AK",
+    "name": "Alaska"
+  },
+  "county": "Unk",
+  "timeZone": "YST9YDT",
+  "latitude": 60.119166666667,
+  "longitude": -137.97416666667,
+  "pedts": {
+    "observed": "HGIRZ",
+    "forecast": "HGIFE"
+  },
+  "status": {
+    "observed": {
+      "primary": 23.58,
+      "primaryUnit": "ft",
+      "secondary": 2.19,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "out_of_service",
+      "validTime": "2026-12-27T16:05:00Z"
+    },
+    "forecast": {
+      "primary": -999,
+      "primaryUnit": "",
+      "secondary": -999,
+      "secondaryUnit": "",
+      "floodCategory": "out_of_service",
+      "validTime": "0001-01-01T00:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "moderate": {
+        "stage": 34,
+        "flow": -9999
+      },
+      "minor": {
+        "stage": 32.5,
+        "flow": -9999
+      },
+      "action": {
+        "stage": 31.5,
+        "flow": -9999
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [
+        {
+          "occurredTime": "2016-07-18T00:00:00Z",
+          "stage": 33.98,
+          "flow": 66600,
+          "preliminary": "R",
+          "olddatum": false
+        },
+        {
+          "occurredTime": "1989-07-12T00:00:00Z",
+          "stage": 33.79,
+          "flow": 56100,
+          "preliminary": "O",
+          "olddatum": false
+        }
+      ],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": [
+      {
+        "stage": 34,
+        "statement": "Stage associated with flow (58100 cfs) having a recurrence interval of 25-50 years; moderate flooding would be expected on this and nearby streams"
+      },
+      {
+        "stage": 32.5,
+        "statement": "Stage associated with flow (44700 cfs) having a recurrence interval of ~5-10 years; minor flooding would be expected on this and nearby streams"
+      },
+      {
+        "stage": 31,
+        "statement": "Bankfull -- stage associated with flow (36300 cfs) having a recurrence interval of ~2 years"
+      }
+    ]
+  },
+  "normalThreshold": null,
+  "hydronotes": [
+    {
+      "statement": "Stage may be affected by ice during winter months.",
+      "effective": "1005",
+      "expiration": "0515"
+    }
+  ],
+  "upstreamLid": "",
+  "downstreamLid": "ALKA2",
+  "inService": {
+    "enabled": false,
+    "message": "Gage is currently out of service."
+  },
+  "lowThreshold": null,
+  "forecastReliability": "Forecasts are not available. Only observed stages are available for this point."
+}

@@ -1,0 +1,118 @@
+{
+  "lid": "ESLN8",
+  "usgsId": "05056665",
+  "name": "Eastern Stump Lake near Lakota",
+  "rfc": {
+    "abbreviation": "NCRFC",
+    "name": "North Central River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "FGF",
+    "name": "Grand Forks"
+  },
+  "state": {
+    "abbreviation": "ND",
+    "name": "North Dakota"
+  },
+  "county": "Nelson",
+  "timeZone": "CST6CDT",
+  "latitude": 47.8686111111111,
+  "longitude": -98.3575,
+  "pedts": {
+    "observed": "HPIRG",
+    "forecast": ""
+  },
+  "status": {
+    "observed": {
+      "primary": 49.71,
+      "primaryUnit": "ft",
+      "secondary": -999,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "major",
+      "validTime": "2026-12-27T16:15:00Z"
+    },
+    "forecast": {
+      "primary": -999,
+      "primaryUnit": "",
+      "secondary": -999,
+      "secondaryUnit": "",
+      "floodCategory": "fcst_not_current",
+      "validTime": "0001-01-01T00:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": 0.3,
+        "flow": -9999
+      },
+      "moderate": {
+        "stage": 0.2,
+        "flow": -9999
+      },
+      "minor": {
+        "stage": 0.1,
+        "flow": -9999
+      },
+      "action": {
+        "stage": -9999,
+        "flow": -9999
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [
+        {
+          "occurredTime": "2011-07-02T00:00:00Z",
+          "stage": 54.4,
+          "flow": 0,
+          "preliminary": "R",
+          "olddatum": false
+        },
+        {
+          "occurredTime": "2013-07-09T00:00:00Z",
+          "stage": 54,
+          "flow": 0,
+          "preliminary": "O",
+          "olddatum": false
+        }
+      ],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": [
+      {
+        "stage": 59,
+        "statement": "Prior to January 2010, the height that Devils Lake/Stump Lake spills into Sheyenne River through Tolna Coulee. Combined area of Devils and Stump Lakes would be 450 sq mi."
+      },
+      {
+        "stage": 58,
+        "statement": "Tolna Coulee Control Structure spill height (May 2012). Tolna Coulee clean-out height (January 2010)."
+      },
+      {
+        "stage": 55.9,
+        "statement": "Elevation of State Highway 1 (raised in 2001)."
+      }
+    ]
+  },
+  "normalThreshold": null,
+  "hydronotes": [
+    {
+      "statement": "Stage may be affected by ice during winter months.",
+      "effective": "1101",
+      "expiration": "0401"
+    }
+  ],
+  "upstreamLid": "DCBN8",
+  "downstreamLid": "",
+  "inService": {
+    "enabled": true,
+    "message": ""
+  },
+  "lowThreshold": null,
+  "forecastReliability": "Forecasts are not available. Only observed stages are available for this point."
+}

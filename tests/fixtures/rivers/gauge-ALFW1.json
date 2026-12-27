@@ -1,0 +1,115 @@
+{
+  "lid": "ALFW1",
+  "usgsId": "",
+  "name": "Pend Oreille River below Albeni Falls Dam",
+  "rfc": {
+    "abbreviation": "NWRFC",
+    "name": "Northwest River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "OTX",
+    "name": "Spokane"
+  },
+  "state": {
+    "abbreviation": "ID",
+    "name": "Idaho"
+  },
+  "county": "Pend Oreille",
+  "timeZone": "PST8PDT",
+  "latitude": 48.178888888889,
+  "longitude": -116.99972222222,
+  "pedts": {
+    "observed": "QRIRR",
+    "forecast": "QRIFZ"
+  },
+  "status": {
+    "observed": {
+      "primary": 9.1,
+      "primaryUnit": "kcfs",
+      "secondary": 2032.3,
+      "secondaryUnit": "ft",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T17:00:00Z"
+    },
+    "forecast": {
+      "primary": 8.9999,
+      "primaryUnit": "kcfs",
+      "secondary": 2032.3,
+      "secondaryUnit": "ft",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T18:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": -9999,
+        "flow": 130000
+      },
+      "moderate": {
+        "stage": -9999,
+        "flow": 115000
+      },
+      "minor": {
+        "stage": -9999,
+        "flow": 95000
+      },
+      "action": {
+        "stage": 85000,
+        "flow": 85000
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [
+        {
+          "occurredTime": "1894-06-01T00:00:00Z",
+          "stage": 64,
+          "flow": 200000,
+          "preliminary": "R",
+          "olddatum": false
+        },
+        {
+          "occurredTime": "1997-06-05T00:00:00Z",
+          "stage": 53.44,
+          "flow": 132000,
+          "preliminary": "O",
+          "olddatum": false
+        }
+      ],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": [
+      {
+        "stage": 138200,
+        "statement": "Peak flow during the 1997 flood event, June 5th-7th  (calculated dam outflow). Corresponding peak at the Cusick gage in 1997 was 49.9 feet. Extensive flooding throughout the Pend Oreille River Valley from Oldtown to Box Canyon Dam. Flooding of Ione Park and boat launch. Extensive flooding of homes in low-lying areas along the River. Pow Wow Grounds at Usk inundated. Access to Sandy Shores development inundated. Boat launch at Oldtown inundated."
+      },
+      {
+        "stage": 135000,
+        "statement": "This flow corresponds approximately to 49 feet to 49.5 feet at the Cusick gage, based on 1997 records. "
+      },
+      {
+        "stage": 130000,
+        "statement": "Several portions of Le Clerc Road will be underwater. This flow corresponds approximately to 48.5 feet to 49 feet at the Cusick gage, based on 1997 records. Major flooding of many homes in the Riverbend, Sandy Shores, and Sunvale Acres areas."
+      }
+    ]
+  },
+  "normalThreshold": null,
+  "hydronotes": [],
+  "upstreamLid": "HOPI1",
+  "downstreamLid": "POCW1",
+  "inService": {
+    "enabled": true,
+    "message": ""
+  },
+  "lowThreshold": {
+    "units": "kcfs",
+    "value": 0
+  },
+  "forecastReliability": "Forecasts are issued routinely year-round."
+}

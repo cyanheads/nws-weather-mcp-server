@@ -1,0 +1,54 @@
+{
+  "pedts": "QRIFZ",
+  "issuedTime": "2026-12-26T17:18:00Z",
+  "wfo": "PDT",
+  "timeZone": "PST8PDT",
+  "primaryName": "River Discharge",
+  "primaryUnits": "kcfs",
+  "secondaryName": "Stage",
+  "secondaryUnits": "ft",
+  "data": [
+    {
+      "validTime": "2026-12-26T18:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    },
+    {
+      "validTime": "2026-12-27T00:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    },
+    {
+      "validTime": "2026-12-27T06:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    },
+    {
+      "validTime": "2026-12-27T12:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    },
+    {
+      "validTime": "2026-12-27T18:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    },
+    {
+      "validTime": "2027-01-05T06:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    },
+    {
+      "validTime": "2027-01-05T12:00:00Z",
+      "generatedTime": "2026-12-26T17:25:02Z",
+      "primary": 8.9999,
+      "secondary": -999
+    }
+  ]
+}

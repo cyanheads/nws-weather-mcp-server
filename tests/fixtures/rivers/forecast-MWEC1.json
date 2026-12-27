@@ -1,0 +1,72 @@
+{
+  "pedts": "HGIFZ",
+  "issuedTime": "2026-12-27T16:36:00Z",
+  "wfo": "MTR",
+  "timeZone": "PST8PDT",
+  "primaryName": "Stage",
+  "primaryUnits": "ft",
+  "secondaryName": "Flow",
+  "secondaryUnits": "kcfs",
+  "data": [
+    {
+      "validTime": "2026-12-27T17:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 53.45,
+      "secondary": 3.76
+    },
+    {
+      "validTime": "2026-12-27T18:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 53.38,
+      "secondary": 3.71
+    },
+    {
+      "validTime": "2026-12-27T19:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 53.3,
+      "secondary": 3.66
+    },
+    {
+      "validTime": "2026-12-27T20:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 53.21,
+      "secondary": 3.59
+    },
+    {
+      "validTime": "2026-12-27T21:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 53.12,
+      "secondary": 3.53
+    },
+    {
+      "validTime": "2026-12-31T00:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 61.17,
+      "secondary": -999
+    },
+    {
+      "validTime": "2026-12-31T01:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 61.19,
+      "secondary": -999
+    },
+    {
+      "validTime": "2026-12-31T02:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 61.18,
+      "secondary": -999
+    },
+    {
+      "validTime": "2027-01-01T11:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 59.1,
+      "secondary": -999
+    },
+    {
+      "validTime": "2027-01-01T12:00:00Z",
+      "generatedTime": "2026-12-27T16:58:56Z",
+      "primary": 58.94,
+      "secondary": -999
+    }
+  ]
+}

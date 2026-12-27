@@ -1,0 +1,105 @@
+{
+  "lid": "AZAO3",
+  "usgsId": "14309000",
+  "name": "Cow Creek near Azalea",
+  "rfc": {
+    "abbreviation": "NWRFC",
+    "name": "Northwest River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "MFR",
+    "name": "Medford"
+  },
+  "state": {
+    "abbreviation": "OR",
+    "name": "Oregon"
+  },
+  "county": "Douglas",
+  "timeZone": "PST8PDT",
+  "latitude": 42.82484286,
+  "longitude": -123.1789492,
+  "pedts": {
+    "observed": "HGIRG",
+    "forecast": "QRIFZ"
+  },
+  "status": {
+    "observed": {
+      "primary": 1.55,
+      "primaryUnit": "ft",
+      "secondary": 0.063,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T17:15:00Z"
+    },
+    "forecast": {
+      "primary": 0.069,
+      "primaryUnit": "kcfs",
+      "secondary": 1.6,
+      "secondaryUnit": "ft",
+      "floodCategory": "no_flooding",
+      "validTime": "2026-12-27T18:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "moderate": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "minor": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "action": {
+        "stage": 8,
+        "flow": 1746
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [
+        {
+          "occurredTime": "1974-01-15T00:00:00Z",
+          "stage": 16.4,
+          "flow": 10600,
+          "preliminary": "R",
+          "olddatum": false
+        },
+        {
+          "occurredTime": "1964-12-22T00:00:00Z",
+          "stage": 15.63,
+          "flow": 8430,
+          "preliminary": "O",
+          "olddatum": false
+        }
+      ],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": []
+  },
+  "normalThreshold": {
+    "value": 0,
+    "units": "ft"
+  },
+  "hydronotes": [],
+  "upstreamLid": "GSVO3",
+  "downstreamLid": "CWMO3",
+  "inService": {
+    "enabled": true,
+    "message": ""
+  },
+  "lowThreshold": {
+    "units": "ft",
+    "value": 0
+  },
+  "forecastReliability": "Forecasts are issued routinely year-round."
+}

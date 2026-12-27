@@ -1,0 +1,93 @@
+{
+  "lid": "BURC1",
+  "usgsId": "11527000",
+  "name": "Trinity River near Burnt Ranch",
+  "rfc": {
+    "abbreviation": "CNRFC",
+    "name": "California Nevada River Forecast Center"
+  },
+  "wfo": {
+    "abbreviation": "EKA",
+    "name": "Eureka"
+  },
+  "state": {
+    "abbreviation": "CA",
+    "name": "California"
+  },
+  "county": "Trinity",
+  "timeZone": "PST8PDT",
+  "latitude": 40.788889,
+  "longitude": -123.438889,
+  "pedts": {
+    "observed": "HGIRA",
+    "forecast": "HGIFZ"
+  },
+  "status": {
+    "observed": {
+      "primary": -999,
+      "primaryUnit": "",
+      "secondary": -999,
+      "secondaryUnit": "",
+      "floodCategory": "out_of_service",
+      "validTime": "0001-01-01T00:00:00Z"
+    },
+    "forecast": {
+      "primary": 7.29,
+      "primaryUnit": "ft",
+      "secondary": 3.49,
+      "secondaryUnit": "kcfs",
+      "floodCategory": "out_of_service",
+      "validTime": "2026-12-31T11:00:00Z"
+    }
+  },
+  "flood": {
+    "stageUnits": "ft",
+    "flowUnits": "cfs",
+    "categories": {
+      "major": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "moderate": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "minor": {
+        "stage": -9999,
+        "flow": -9999
+      },
+      "action": {
+        "stage": -9999,
+        "flow": -9999
+      }
+    },
+    "lro": null,
+    "crests": {
+      "historic": [],
+      "recent": []
+    },
+    "lowWaters": {
+      "historic": []
+    },
+    "impacts": []
+  },
+  "normalThreshold": {
+    "value": 0,
+    "units": "ft"
+  },
+  "hydronotes": [
+    {
+      "statement": "Flood stages have not been defined for this location.",
+      "effective": "0101",
+      "expiration": "1231"
+    }
+  ],
+  "upstreamLid": "",
+  "downstreamLid": "",
+  "inService": {
+    "enabled": false,
+    "message": "Gage is currently out of service."
+  },
+  "lowThreshold": null,
+  "forecastReliability": "Forecasts are issued routinely year-round."
+}

@@ -49,7 +49,7 @@ describe('nws_get_office_discussion extended', () => {
       const result = await runToolContract(getOfficeDiscussionTool, {
         office: 'SEW',
         product_type: '',
-      });
+      } as never);
 
       expect(result.isError).toBeFalsy();
       expect(result.structuredContent).toMatchObject({ productCode: 'AFD' });
@@ -60,8 +60,20 @@ describe('nws_get_office_discussion extended', () => {
 
     it('still rejects an unknown product_type at the schema', () => {
       expect(() =>
-        getOfficeDiscussionTool.input.parse({ office: 'SEW', product_type: 'afd' }),
+        getOfficeDiscussionTool.input.parse({ office: 'SEW', product_type: 'RFD' }),
       ).toThrow();
+    });
+
+    it('reads a product_type in lower case as the type it names', async () => {
+      mockGetOfficeDiscussion.mockResolvedValueOnce(baseResult);
+
+      const result = await runToolContract(getOfficeDiscussionTool, {
+        office: 'SEW',
+        product_type: 'afd',
+      } as never);
+
+      expect(result.isError).toBeFalsy();
+      expect(mockGetOfficeDiscussion).toHaveBeenCalledWith('SEW', 'AFD', expect.anything());
     });
 
     it('passes all valid product_type values to service', async () => {

@@ -565,7 +565,7 @@ describe('forecast wind gusts through the real service and tool', () => {
       'the NWS windGust layer is not in km/h',
     ],
     ['a layer with no unit', { values: windGust.values }, 'the NWS windGust layer is not in km/h'],
-    // The interval grammar is tabled in wind-gust.test.ts; one refusal proves the wiring.
+    // The interval grammar is tabled in grid-layers.test.ts; one refusal proves the wiring.
     [
       'an interval in minutes',
       {

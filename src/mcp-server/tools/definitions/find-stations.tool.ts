@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, escapeMarkdownInline, paginateArray } from '@cyanheads/mcp-ts-core/utils';
 import { getNwsService } from '@/services/nws/nws-service.js';
+import { COORDINATE_ALIASES } from '../coordinate-aliases.js';
 import { clampPageLimit, composeNotice, type PageLimit, pageLimitInput } from '../page-limit.js';
 import { unsetIfBlank } from '../unset-if-blank.js';
 
@@ -37,6 +38,7 @@ export const findStationsTool = tool('nws_find_stations', {
     },
   ],
 
+  inputAliases: COORDINATE_ALIASES,
   input: z.object({
     latitude: z.number().min(-90).max(90).describe('Center latitude for proximity search.'),
     longitude: z.number().min(-180).max(180).describe('Center longitude for proximity search.'),

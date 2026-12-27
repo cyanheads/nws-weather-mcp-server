@@ -1,6 +1,6 @@
 /**
  * @fileoverview Unit tests for the shared multi-hop NWS call deadline wrapper.
- * @module tests/services/nws/call-deadline
+ * @module tests/services/upstream/call-deadline
  */
 import {
   JsonRpcErrorCode,
@@ -12,7 +12,7 @@ import {
 } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CALL_DEADLINE_MS, withCallDeadline } from '@/services/nws/call-deadline.js';
+import { CALL_DEADLINE_MS, withCallDeadline } from '@/services/upstream/call-deadline.js';
 import { fakeTimeoutSignals } from '../../helpers/fake-timeout-signals.js';
 
 describe('withCallDeadline', () => {

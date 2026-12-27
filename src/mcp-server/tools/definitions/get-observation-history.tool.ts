@@ -126,6 +126,8 @@ export const getObservationHistoryTool = tool('nws_get_observation_history', {
     },
   ],
 
+  // The field nws_get_observations' answer names the station in.
+  inputAliases: { station: 'station_id' },
   input: z.object({
     station_id: z
       .string()

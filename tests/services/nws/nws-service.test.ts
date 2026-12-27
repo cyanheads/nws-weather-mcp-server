@@ -3737,49 +3737,6 @@ describe('NwsService', () => {
       await nws.findStations(25.5, -80.5, ctx);
       expect(mockFetch).toHaveBeenCalledTimes(3);
     });
-
-    it('TtlCache deletes expired entries on get, sweeps head on set, moves refreshes to tail, and evicts oldest at cap', () => {
-      vi.useFakeTimers();
-      vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
-
-      const cache = new service.TtlCache<string>(1_000, 3);
-      cache.set('a', 'v1');
-      vi.advanceTimersByTime(400);
-      cache.set('b', 'v2');
-      vi.advanceTimersByTime(400);
-      cache.set('c', 'v3');
-      expect(cache.size).toBe(3);
-
-      // Refresh 'a' at t=800 ms -> moves to tail (expires 1800), leaving 'b' (1400) as oldest.
-      cache.set('a', 'v1-refreshed');
-      expect(cache.size).toBe(3);
-      expect(cache.get('a')).toBe('v1-refreshed');
-
-      // Inserting 'd' at t=900 ms hits cap (3) -> must evict oldest ('b'), keeping 'c' and refreshed 'a'.
-      vi.advanceTimersByTime(100);
-      cache.set('d', 'v4');
-      expect(cache.size).toBe(3);
-      expect(cache.get('b')).toBeUndefined();
-      expect(cache.get('c')).toBe('v3');
-      expect(cache.get('a')).toBe('v1-refreshed');
-      expect(cache.get('d')).toBe('v4');
-
-      // At t=1800 ms, 'c' (1800) and 'a' (1800) are both expired (expires <= now); 'd' (1900) is still live.
-      vi.advanceTimersByTime(900);
-      // get('c') deletes expired 'c' immediately.
-      expect(cache.get('c')).toBeUndefined();
-      expect(cache.size).toBe(2);
-
-      // set('e') sweeps expired head ('a') and stops at live 'd' without evicting 'd'.
-      cache.set('e', 'v5');
-      expect(cache.size).toBe(2);
-      expect(cache.get('a')).toBeUndefined();
-      expect(cache.get('d')).toBe('v4');
-      expect(cache.get('e')).toBe('v5');
-
-      cache.clear();
-      expect(cache.size).toBe(0);
-    });
   });
 
   describe('shared 55-second call deadline on chained requests (issue #92)', () => {

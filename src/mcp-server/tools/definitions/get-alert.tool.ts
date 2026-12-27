@@ -37,6 +37,8 @@ export const getAlertTool = tool('nws_get_alert', {
     },
   ],
 
+  // The names an alert and its references give this ID.
+  inputAliases: { id: 'alert_id', identifier: 'alert_id' },
   input: z.object({
     alert_id: z
       .string()

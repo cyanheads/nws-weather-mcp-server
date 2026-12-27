@@ -7,11 +7,13 @@ import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, encodeCursor, escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getNwsService } from '@/services/nws/nws-service.js';
+import { COORDINATE_ALIASES } from '../coordinate-aliases.js';
 import {
   cToF,
   formatDistanceKm,
   formatElevation,
   formatGust,
+  formatTemp,
   formatTimestamp,
   fToC,
 } from '../format-utils.js';
@@ -82,14 +84,56 @@ function readCursor(cursor: string, ctx: Context): PeriodWindow {
  */
 function periodLabel(name: string, startTime: string, timeZone: string): string {
   if (name) return name;
-  const d = new Date(startTime);
-  if (Number.isNaN(d.getTime())) return startTime;
-  return d.toLocaleString('en-US', {
+  return new Date(startTime).toLocaleString('en-US', {
     weekday: 'short',
     hour: 'numeric',
     minute: '2-digit',
     timeZone,
   });
+}
+
+/** A period's temperature in both units, with nothing converted unless NWS named the unit. */
+function formatPeriodTemperature(temperature: number | null, unit: string | null): string {
+  if (temperature === null) return '**Temperature:** not reported';
+  if (unit === null) return `**${temperature}° (unit not reported)**`;
+  return unit === 'F'
+    ? `**${temperature}°F (${fToC(temperature)}°C)**`
+    : `**${cToF(temperature)}°F (${temperature}°${escapeMarkdownInline(unit)})**`;
+}
+
+/**
+ * The feels-like and wet-bulb globe segments of a period that carries them. The call asked for
+ * these, so one with no value says so; one that is absent is explained in `notice` instead.
+ */
+function formatFeelsLike(period: {
+  feelsLikeHighC?: number | null | undefined;
+  feelsLikeLowC?: number | null | undefined;
+  wetBulbGlobeHighC?: number | null | undefined;
+}): string {
+  const { feelsLikeLowC: low, feelsLikeHighC: high, wetBulbGlobeHighC: wetBulbGlobe } = period;
+  const segments: string[] = [];
+  if (low !== undefined && high !== undefined) {
+    const range = [...new Set([formatTemp(low), formatTemp(high)])].filter((t) => t !== null);
+    segments.push(` | **Feels Like:** ${range.join(' to ') || 'not reported'}`);
+  }
+  if (wetBulbGlobe !== undefined) {
+    segments.push(` | **Wet-Bulb Globe High:** ${formatTemp(wetBulbGlobe) ?? 'not reported'}`);
+  }
+  return segments.join('');
+}
+
+/** A period's wind; a missing speed is named so, beside any direction or gust NWS does give. */
+function formatPeriodWind(
+  speed: string | null,
+  direction: string,
+  gustKmh: number | null | undefined,
+): string {
+  const gust = gustKmh != null ? formatGust(gustKmh) : '';
+  if (speed === null) {
+    if (!direction && !gust) return 'not reported';
+    return [escapeMarkdownInline(direction), 'speed not reported', gust].filter(Boolean).join(', ');
+  }
+  return `${escapeMarkdownInline(speed)} ${escapeMarkdownInline(direction)}${gust && `, ${gust}`}`;
 }
 
 export const getForecastTool = tool('nws_get_forecast', {
@@ -129,6 +173,7 @@ export const getForecastTool = tool('nws_get_forecast', {
     },
   ],
 
+  inputAliases: COORDINATE_ALIASES,
   input: z.object({
     include_amounts: z
       .boolean()
@@ -140,13 +185,19 @@ export const getForecastTool = tool('nws_get_forecast', {
       .boolean()
       .default(false)
       .describe(
-        "Include each period's peak wind gust (windGustKmh) from the NWS grid's windGust layer; NWS forecast periods carry no gust field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts, include_gusts, and include_sky_cover together. Unavailable gusts are explained in notice while the forecast remains available.",
+        "Include each period's peak wind gust (windGustKmh) from the NWS grid's windGust layer; NWS forecast periods carry no gust field of their own. Applies to this call only, including cursor pages; one grid request serves every include_* flag in the call. Unavailable gusts are explained in notice while the forecast remains available.",
       ),
     include_sky_cover: z
       .boolean()
       .default(false)
       .describe(
-        "Include each period's duration-weighted mean sky cover percent (skyCoverPct) from the NWS grid's skyCover layer; NWS forecast periods carry no numeric sky cover field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts, include_gusts, and include_sky_cover together. Unavailable sky cover is explained in notice while the forecast remains available.",
+        "Include each period's duration-weighted mean sky cover percent (skyCoverPct) from the NWS grid's skyCover layer; NWS forecast periods carry no numeric sky cover field of their own. Applies to this call only, including cursor pages; one grid request serves every include_* flag in the call. Unavailable sky cover is explained in notice while the forecast remains available.",
+      ),
+    include_feels_like: z
+      .boolean()
+      .default(false)
+      .describe(
+        "Include each period's lowest and highest feels-like temperature (feelsLikeLowC, feelsLikeHighC: wind chill in cold, heat index in heat) and highest wet-bulb globe temperature (wetBulbGlobeHighC, a measure of heat stress in direct sun) from the NWS grid; NWS forecast periods carry neither. Applies to this call only, including cursor pages; one grid request serves every include_* flag in the call. Unavailable values are explained in notice while the forecast remains available.",
       ),
     latitude: z.number().min(-90).max(90).describe('Latitude in decimal degrees (e.g., 47.6062).'),
     longitude: z
@@ -226,7 +277,7 @@ export const getForecastTool = tool('nws_get_forecast', {
           .string()
           .nullable()
           .describe(
-            'Fire weather zone code (e.g., "CAZ288"), numbered separately from forecastZone, so the two can differ; pass it in sections to nws_get_office_discussion with this office and product_type "FWF" (some offices file no FWF, and a neighboring office files a few zones), or as zone to nws_search_alerts for fire weather alerts (county finds every kind). Null when NWS names none for the point',
+            'Fire weather zone code (e.g., "CAZ288"), numbered separately from forecastZone, so the two can differ; pass it in sections to nws_get_office_discussion with this office and product_type "FWF" (some offices file no FWF; for the few zones a neighboring office files, the error of that call names the office), or as zone to nws_search_alerts for fire weather alerts (county finds every kind). Null when NWS names none for the point',
           ),
         distanceFromCityKm: z
           .number()
@@ -270,19 +321,61 @@ export const getForecastTool = tool('nws_get_forecast', {
               ),
             startTime: z.string().describe('Period start (ISO 8601)'),
             endTime: z.string().describe('Period end (ISO 8601)'),
-            temperature: z.number().describe('Temperature value'),
-            temperatureUnit: z.string().describe('Temperature unit (F or C)'),
-            windSpeed: z.string().describe('Wind speed (e.g., "10 mph")'),
-            windDirection: z.string().describe('Wind direction (e.g., "NW")'),
+            temperature: z
+              .number()
+              .nullable()
+              .describe(
+                'Temperature value in temperatureUnit; null when NWS reports none, as for hours after its gridded data ends',
+              ),
+            temperatureUnit: z
+              .string()
+              .nullable()
+              .describe('Temperature unit (F or C); null when NWS names none'),
+            feelsLikeLowC: z
+              .number()
+              .nullable()
+              .optional()
+              .describe(
+                "Lowest feels-like temperature in Celsius, to one decimal: the lowest NWS grid apparentTemperature among the grid intervals overlapping this period. It is the wind chill or heat index where one applies, otherwise the air temperature, and equals feelsLikeHighC in hourly mode. When the grid covers only part of the period, the value is from those hours, and notice says how many. Null when no overlapping interval has a value; absent unless include_feels_like is true and the grid's apparentTemperature layer was usable (notice names why not)",
+              ),
+            feelsLikeHighC: z
+              .number()
+              .nullable()
+              .optional()
+              .describe(
+                'Highest feels-like temperature in Celsius, to one decimal, over the same hours as feelsLikeLowC; null or absent when it is',
+              ),
+            wetBulbGlobeHighC: z
+              .number()
+              .nullable()
+              .optional()
+              .describe(
+                "Highest wet-bulb globe temperature in Celsius, to one decimal: the highest NWS grid wetBulbGlobeTemperature among the grid intervals overlapping this period. It measures heat stress in direct sun from temperature, humidity, wind, and sunlight, and is not comparable to feelsLikeHighC. When the grid covers only part of the period, the value is from those hours, and notice says how many. Null when no overlapping interval has a value; absent unless include_feels_like is true and the grid's wetBulbGlobeTemperature layer was usable (notice names why not; some offices publish none)",
+              ),
+            windSpeed: z
+              .string()
+              .nullable()
+              .describe(
+                'Wind speed (e.g., "10 mph"); null when NWS reports none, as for periods after its gridded wind data ends',
+              ),
+            windDirection: z
+              .string()
+              .describe('Wind direction (e.g., "NW"); empty when NWS gives none, as at 0 mph'),
             windGustKmh: z
               .number()
               .nullable()
               .optional()
               .describe(
-                "Peak wind gust in whole km/h: the highest NWS grid windGust among the grid intervals overlapping this period, so a 12-hour period's value is its peak, not the gust at every hour. Null when no overlapping interval has a value; absent unless include_gusts is true and the grid's gust layer was usable (notice names why not)",
+                "Peak wind gust in whole km/h: the highest NWS grid windGust among the grid intervals overlapping this period, so a 12-hour period's value is its peak, not the gust at every hour. When the grid covers only part of the period, the value is from those hours, and notice says how many. Null when no overlapping interval has a value; absent unless include_gusts is true and the grid's gust layer was usable (notice names why not)",
               ),
-            shortForecast: z.string().describe('Brief forecast (e.g., "Mostly Sunny")'),
-            detailedForecast: z.string().describe('Full narrative forecast'),
+            shortForecast: z
+              .string()
+              .describe('Brief forecast (e.g., "Mostly Sunny"); empty when NWS gives none'),
+            detailedForecast: z
+              .string()
+              .describe(
+                'Full narrative forecast; empty when NWS gives none, as for hourly periods',
+              ),
             precipChancePct: z
               .number()
               .nullable()
@@ -292,7 +385,7 @@ export const getForecastTool = tool('nws_get_forecast', {
               .nullable()
               .optional()
               .describe(
-                "Duration-weighted mean sky cover in whole percent across overlapping non-null NWS grid skyCover intervals, so a 12-hour period's value is its duration-weighted mean across those intervals, not the sky cover at every hour. Null when no overlapping interval has a value; absent unless include_sky_cover is true and the grid's skyCover layer was usable (notice names why not)",
+                "Duration-weighted mean sky cover in whole percent across overlapping non-null NWS grid skyCover intervals, so a 12-hour period's value is its duration-weighted mean across those intervals, not the sky cover at every hour. When the grid covers only part of the period, the value is from those hours, and notice says how many. Null when no overlapping interval has a value; absent unless include_sky_cover is true and the grid's skyCover layer was usable (notice names why not)",
               ),
             dewpointC: z.number().nullable().describe('Dewpoint in Celsius (hourly only)'),
             relativeHumidityPct: z
@@ -341,7 +434,7 @@ export const getForecastTool = tool('nws_get_forecast', {
       .string()
       .optional()
       .describe(
-        'Guidance when the requested limit exceeded the page cap, forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, requested amount data or layers are unavailable, requested wind gusts are unavailable, or requested sky cover is unavailable.',
+        'Guidance when the requested limit exceeded the page cap, forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, requested amount data or layers are unavailable, requested wind gusts are unavailable, requested sky cover is unavailable, requested feels-like or wet-bulb globe temperatures are unavailable, or a requested grid value covers only part of its period.',
       ),
   },
 
@@ -368,9 +461,10 @@ export const getForecastTool = tool('nws_get_forecast', {
       amounts: input.include_amounts,
       gusts: input.include_gusts,
       skyCover: input.include_sky_cover,
+      feelsLike: input.include_feels_like,
     };
     const result =
-      layers.amounts || layers.gusts || layers.skyCover
+      layers.amounts || layers.gusts || layers.skyCover || layers.feelsLike
         ? await service.getForecast(input.latitude, input.longitude, hourly, ctx, layers)
         : await service.getForecast(input.latitude, input.longitude, hourly, ctx);
 
@@ -421,6 +515,17 @@ export const getForecastTool = tool('nws_get_forecast', {
       pagingNotice = `The cursor points past the end of this ${mode} forecast's ${totalCount} periods. ${restart}`;
     }
 
+    const partial = items.flatMap(({ name, startTime, partialCoverage }) =>
+      (partialCoverage ?? []).map(
+        ({ coveredHours, fields, periodHours }) =>
+          `${fields} for ${periodLabel(name, startTime, result.location.timeZone)} (${coveredHours} of ${periodHours} hours)`,
+      ),
+    );
+    const partialNotice =
+      partial.length > 0
+        ? `Some values cover only part of their period, the hours the NWS grid has: ${partial.join(', ')}.`
+        : undefined;
+
     const notice = composeNotice(
       clamp?.notice,
       staleNotice,
@@ -428,6 +533,8 @@ export const getForecastTool = tool('nws_get_forecast', {
       result.amountsNotice,
       result.gustsNotice,
       result.skyCoverNotice,
+      result.feelsLikeNotice,
+      partialNotice,
     );
     if (notice) ctx.enrich.notice(notice);
 
@@ -447,6 +554,9 @@ export const getForecastTool = tool('nws_get_forecast', {
         endTime: p.endTime,
         temperature: p.temperature,
         temperatureUnit: p.temperatureUnit,
+        ...(p.feelsLikeLowC !== undefined ? { feelsLikeLowC: p.feelsLikeLowC } : {}),
+        ...(p.feelsLikeHighC !== undefined ? { feelsLikeHighC: p.feelsLikeHighC } : {}),
+        ...(p.wetBulbGlobeHighC !== undefined ? { wetBulbGlobeHighC: p.wetBulbGlobeHighC } : {}),
         windSpeed: p.windSpeed,
         windDirection: p.windDirection,
         ...(p.windGustKmh !== undefined ? { windGustKmh: p.windGustKmh } : {}),
@@ -499,16 +609,12 @@ export const getForecastTool = tool('nws_get_forecast', {
         p.relativeHumidityPct != null ? ` | **Humidity:** ${p.relativeHumidityPct}%` : '';
       const dew =
         p.dewpointC != null ? ` | **Dewpoint:** ${cToF(p.dewpointC)}°F (${p.dewpointC}°C)` : '';
-      const gust = p.windGustKmh != null ? `, ${formatGust(p.windGustKmh)}` : '';
+      const conditions = p.shortForecast ? ` — ${escapeMarkdownInline(p.shortForecast)}` : '';
 
-      lines.push(`### ${escapeMarkdownInline(p.name)} — ${escapeMarkdownInline(p.shortForecast)}`);
+      lines.push(`### ${escapeMarkdownInline(p.name)}${conditions}`);
       lines.push(`_${time(p.startTime)} → ${time(p.endTime)}_`);
-      const tempDual =
-        p.temperatureUnit === 'F'
-          ? `${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)} (${fToC(p.temperature)}°C)`
-          : `${cToF(p.temperature)}°F (${p.temperature}°${escapeMarkdownInline(p.temperatureUnit)})`;
       lines.push(
-        `**${tempDual}** | **Wind:** ${escapeMarkdownInline(p.windSpeed)} ${escapeMarkdownInline(p.windDirection)}${gust}${precip}${skyCover}${humidity}${dew}`,
+        `${formatPeriodTemperature(p.temperature, p.temperatureUnit)}${formatFeelsLike(p)} | **Wind:** ${formatPeriodWind(p.windSpeed, p.windDirection, p.windGustKmh)}${precip}${skyCover}${humidity}${dew}`,
       );
       if (p.detailedForecast) {
         lines.push(escapeMarkdownInline(p.detailedForecast));

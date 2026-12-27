@@ -2,7 +2,7 @@
  * @fileoverview Shared call deadline for multi-hop NWS API paths. Bounds every hop,
  * attempt, body read, and retry backoff under one 55-second budget so the server
  * returns a structured Timeout before the 60-second MCP client timeout fires.
- * @module services/nws/call-deadline
+ * @module services/upstream/call-deadline
  */
 
 import type { Context } from '@cyanheads/mcp-ts-core';

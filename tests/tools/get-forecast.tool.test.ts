@@ -53,11 +53,9 @@ const forecastResult: ForecastResult = {
     updateTime: '2026-04-03T12:00:00Z',
     periods: [
       {
-        number: 1,
         name: 'Today',
         startTime: '2026-04-03T06:00:00-07:00',
         endTime: '2026-04-03T18:00:00-07:00',
-        isDaytime: true,
         temperature: 62,
         temperatureUnit: 'F',
         windSpeed: '10 mph',
@@ -133,6 +131,7 @@ describe('opt-in native amounts', () => {
       amounts: true,
       gusts: false,
       skyCover: false,
+      feelsLike: false,
     });
   });
 });
@@ -151,6 +150,7 @@ describe('opt-in wind gusts', () => {
       amounts: false,
       gusts: true,
       skyCover: false,
+      feelsLike: false,
     });
   });
 
@@ -162,7 +162,7 @@ describe('opt-in wind gusts', () => {
         ...forecastResult.forecast,
         periods: [
           { ...today!, windGustKmh: 41 },
-          { ...today!, number: 2, name: 'Tonight', windGustKmh: null },
+          { ...today!, name: 'Tonight', windGustKmh: null },
         ],
       },
     });
@@ -219,6 +219,7 @@ describe('opt-in sky cover', () => {
       amounts: false,
       gusts: false,
       skyCover: true,
+      feelsLike: false,
     });
   });
 
@@ -230,7 +231,7 @@ describe('opt-in sky cover', () => {
         ...forecastResult.forecast,
         periods: [
           { ...today!, skyCoverPct: 65 },
-          { ...today!, number: 2, name: 'Tonight', skyCoverPct: null },
+          { ...today!, name: 'Tonight', skyCoverPct: null },
         ],
       },
     });
@@ -276,6 +277,40 @@ describe('opt-in sky cover', () => {
   });
 });
 
+describe('opt-in feels-like values', () => {
+  beforeEach(() => mockGetForecast.mockReset());
+
+  it('asks the service for the feels-like layers alone when only include_feels_like is set', async () => {
+    mockGetForecast.mockResolvedValueOnce(forecastResult);
+    await runToolContract(getForecastTool, {
+      latitude: 47.6,
+      longitude: -122.3,
+      include_feels_like: true,
+    });
+    expect(mockGetForecast).toHaveBeenLastCalledWith(47.6, -122.3, false, expect.anything(), {
+      amounts: false,
+      gusts: false,
+      skyCover: false,
+      feelsLike: true,
+    });
+  });
+
+  it('describes the flag, its three fields, and the notice', () => {
+    const flag = getForecastTool.input.shape.include_feels_like;
+    expect(flag.parse(undefined)).toBe(false);
+    expect(flag.description).toMatch(/one grid request/i);
+    const period = getForecastTool.output.shape.periods.element.shape;
+    expect(period.feelsLikeLowC.description).toMatch(
+      /lowest.*covers only part of the period.*notice says how many/i,
+    );
+    expect(period.feelsLikeHighC.description).toMatch(/highest/i);
+    expect(period.wetBulbGlobeHighC.description).toMatch(
+      /highest.*covers only part of the period.*notice says how many/i,
+    );
+    expect(getForecastTool.enrichment?.notice.description).toMatch(/feels-like/i);
+  });
+});
+
 /** Build a forecast result whose period array carries `count` distinguishable hourly periods. */
 function hourlyForecast(count: number): ForecastResult {
   return {
@@ -284,7 +319,6 @@ function hourlyForecast(count: number): ForecastResult {
       ...forecastResult.forecast,
       periods: Array.from({ length: count }, (_, index) => ({
         ...forecastResult.forecast.periods[0]!,
-        number: index + 1,
         name: '',
         shortForecast: `Hour ${index + 1} conditions`,
         detailedForecast: '',
@@ -297,7 +331,6 @@ type ForecastPeriodFixture = ForecastResult['forecast']['periods'][number];
 
 /** One upstream hourly period: empty `name`, metric dewpoint and humidity as NWS ships them. */
 function hourlyPeriod(
-  number: number,
   startTime: string,
   temperature: number,
   dewpointC: number | null,
@@ -305,11 +338,9 @@ function hourlyPeriod(
 ): ForecastPeriodFixture {
   const start = new Date(startTime);
   return {
-    number,
     name: '',
     startTime,
     endTime: new Date(start.getTime() + 3_600_000).toISOString(),
-    isDaytime: true,
     temperature,
     temperatureUnit: 'F',
     windSpeed: '2 mph',
@@ -332,10 +363,10 @@ const seattleHourly: ForecastResult = {
     generatedAt: '2026-10-16T13:50:39+00:00',
     updateTime: '2026-10-16T06:26:45+00:00',
     periods: [
-      hourlyPeriod(1, '2026-10-16T06:00:00-07:00', 53, 6.111111111111111, 'Mostly Sunny'),
-      hourlyPeriod(2, '2026-10-16T07:00:00-07:00', 53, 6.111111111111111, 'Partly Sunny'),
-      hourlyPeriod(4, '2026-10-16T09:00:00-07:00', 55, 6.666666666666667, 'Partly Sunny'),
-      hourlyPeriod(11, '2026-10-16T16:00:00-07:00', 73, 9.444444444444445, 'Mostly Sunny'),
+      hourlyPeriod('2026-10-16T06:00:00-07:00', 53, 6.111111111111111, 'Mostly Sunny'),
+      hourlyPeriod('2026-10-16T07:00:00-07:00', 53, 6.111111111111111, 'Partly Sunny'),
+      hourlyPeriod('2026-10-16T09:00:00-07:00', 55, 6.666666666666667, 'Partly Sunny'),
+      hourlyPeriod('2026-10-16T16:00:00-07:00', 73, 9.444444444444445, 'Mostly Sunny'),
     ],
   },
 };
@@ -450,7 +481,6 @@ describe('nws_get_forecast', () => {
             },
             {
               ...forecastResult.forecast.periods[0]!,
-              number: 2,
               name: 'Tonight',
               startTime: '2026-04-03T18:00:00-07:00',
               endTime: '2026-04-04T06:00:00-07:00',
@@ -477,7 +507,7 @@ describe('nws_get_forecast', () => {
           ...seattleHourly,
           forecast: {
             ...seattleHourly.forecast,
-            periods: [hourlyPeriod(1, '2026-04-19T15:00:00Z', 51, 8.5, 'Cloudy')],
+            periods: [hourlyPeriod('2026-04-19T15:00:00Z', 51, 8.5, 'Cloudy')],
           },
         },
         true,
@@ -500,7 +530,7 @@ describe('nws_get_forecast', () => {
           },
           forecast: {
             ...seattleHourly.forecast,
-            periods: [hourlyPeriod(1, '2026-07-04T18:00:00Z', 78, null, 'Sunny')],
+            periods: [hourlyPeriod('2026-07-04T18:00:00Z', 78, null, 'Sunny')],
           },
         },
         true,
@@ -2159,7 +2189,10 @@ describe('nws_get_forecast over the real NWS service', () => {
         '5 to 16 mph W, gusts 25 mph (41 km/h)',
         '14 to 22 mph SSE, gusts 31 mph (50 km/h)',
       ]);
-      expect(data.notice).toBeUndefined();
+      // This grid's gusts end at 06Z, four hours into Saturday Night.
+      expect(data.notice).toBe(
+        'Some values cover only part of their period, the hours the NWS grid has: windGustKmh for Saturday Night (4 of 12 hours).',
+      );
       expect(allUrls()).toEqual([RAINIER_POINTS_URL, RAINIER_DAILY_URL, RAINIER_GRID_URL]);
     });
 

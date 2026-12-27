@@ -159,6 +159,8 @@ export const getZoneForecastTool = tool('nws_get_zone_forecast', {
     },
   ],
 
+  // The names this code has in alert searches and in a point forecast's location.
+  inputAliases: { forecast_zone: 'zone_id', zone: 'zone_id' },
   input: z.object({
     zone_id: z
       .string()

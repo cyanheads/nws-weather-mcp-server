@@ -7,9 +7,9 @@
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, encodeCursor, escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { withCallDeadline } from '@/services/nws/call-deadline.js';
 import { type AlertSearchResult, getNwsService } from '@/services/nws/nws-service.js';
 import type { Alert } from '@/services/nws/types.js';
+import { withCallDeadline } from '@/services/upstream/call-deadline.js';
 import { alertMarkdownLines, alertOutputSchema, toAlertOutput } from '../alert-output.js';
 import { DATE_TIME_INPUT_PATTERN, parseDateTime, utcDateTime } from '../date-time.js';
 import {
@@ -114,6 +114,25 @@ export const ZONE_INPUT_PATTERN = /^\s*(?:[A-Za-z]{2}[CcZz]\d{3}\s*)?$/;
 const ZONE_CODE_SOURCES =
   'Zone codes come from forecastZone, county, or fireWeatherZone in the nws_get_forecast location, forecastZone or county in nws_find_stations, or affectedZones in an alert.';
 
+/** The area codes of NWS's marine zones, which have no counties. */
+const MARINE_AREA_CODES = [
+  'AM',
+  'AN',
+  'GM',
+  'LC',
+  'LE',
+  'LH',
+  'LM',
+  'LO',
+  'LS',
+  'PH',
+  'PK',
+  'PM',
+  'PS',
+  'PZ',
+  'SL',
+] as const;
+
 /** Valid area codes: US states, DC, territories, and marine areas. */
 const VALID_AREA_CODES = new Set([
   // States + DC
@@ -177,22 +196,7 @@ const VALID_AREA_CODES = new Set([
   'PR',
   'PW',
   'VI',
-  // Marine areas
-  'AM',
-  'AN',
-  'GM',
-  'LC',
-  'LE',
-  'LH',
-  'LM',
-  'LO',
-  'LS',
-  'PH',
-  'PK',
-  'PM',
-  'PS',
-  'PZ',
-  'SL',
+  ...MARINE_AREA_CODES,
 ]);
 
 /** The applied-filters echo of a search with no filters. */
@@ -494,14 +498,6 @@ function readCursor(cursor: string, inputsWindowed: boolean, ctx: Context): Cont
   };
 }
 
-/**
- * A blank enum from a form client is unset, never a value to validate: `""` maps
- * to undefined before the enum runs, so an optional enum drops out and a defaulted
- * one takes its default. The advertised schema is the inner enum's.
- */
-const blankAsUnset = <T extends z.ZodType>(schema: T) =>
-  z.preprocess((value) => (value === '' ? undefined : value), schema);
-
 const searchAlertsInputSchema = z.object({
   area: z
     .string()
@@ -537,9 +533,12 @@ const searchAlertsInputSchema = z.object({
     .describe(
       `Zone codes to search together, at most ${MAX_ZONES}, each as zone takes it (e.g., ["PZZ131", "PZZ135"]). An alert affecting several is returned and counted once, with every zone it affects. The notice names the codes NWS has no zone for. Mutually exclusive with every other location filter.`,
     ),
-  region_type: blankAsUnset(z.enum(['Land', 'Marine']).optional()).describe(
-    'Restrict to land-based or marine alerts. Mutually exclusive with every other location filter.',
-  ),
+  region_type: z
+    .enum(['Land', 'Marine'])
+    .optional()
+    .describe(
+      'Restrict to land-based or marine alerts. Mutually exclusive with every other location filter.',
+    ),
   region: z
     .array(z.enum(MARINE_REGIONS))
     .optional()
@@ -564,14 +563,18 @@ const searchAlertsInputSchema = z.object({
     .array(z.enum(['Observed', 'Likely', 'Possible', 'Unlikely', 'Unknown']))
     .optional()
     .describe('Filter by certainty level.'),
-  message_type: blankAsUnset(z.enum(['Alert', 'Update', 'Cancel']).optional()).describe(
-    'Filter by CAP message type: "Alert" for an original issuance, "Update" for a revision of an earlier message, "Cancel" for a cancellation. Applies to active and windowed searches alike.',
-  ),
-  status: blankAsUnset(
-    z.enum(['Actual', 'Exercise', 'System', 'Test', 'Draft']).default('Actual'),
-  ).describe(
-    'Alert status filter. Default "Actual". Use a different value only when you specifically need non-live alerts.',
-  ),
+  message_type: z
+    .enum(['Alert', 'Update', 'Cancel'])
+    .optional()
+    .describe(
+      'Filter by CAP message type: "Alert" for an original issuance, "Update" for a revision of an earlier message, "Cancel" for a cancellation. Applies to active and windowed searches alike.',
+    ),
+  status: z
+    .enum(['Actual', 'Exercise', 'System', 'Test', 'Draft'])
+    .default('Actual')
+    .describe(
+      'Alert status filter. Default "Actual". Use a different value only when you specifically need non-live alerts.',
+    ),
   start: z
     .string()
     .optional()
@@ -703,11 +706,50 @@ function openZonesNotice({ codes, reason }: OpenZones, hasAlerts: boolean): stri
   return `Zone ${noun} ${list} could not be checked against the NWS zone list, and NWS gives no sign when it has no zone with a code: if no alert here covers ${anyOfThem}, that may mean a wrong code, not an all-clear.${county} Search again in a few seconds to check ${it}.`;
 }
 
+/** Whether a zone code is a forecast or fire zone on land, the kind that misses county alerts. */
+function isLandZoneCode(code: string): boolean {
+  return code[2] === 'Z' && !MARINE_AREA_CODES.some((area) => code.startsWith(area));
+}
+
+/**
+ * Whether a search by `codes` can miss an alert issued by county, which NWS does not match to
+ * the forecast or fire zones in that county: it holds a zone on land and no county code of its
+ * state. A county code of another state covers none of that zone.
+ */
+function missesCountyAlerts(codes: readonly string[]): boolean {
+  const countyStates = new Set(
+    codes.filter((code) => code[2] === 'C').map((code) => code.slice(0, 2)),
+  );
+  return codes.some((code) => isLandZoneCode(code) && !countyStates.has(code.slice(0, 2)));
+}
+
+/** What an empty search by `codes` leaves out; undefined when it leaves nothing out. */
+function countyGap(codes: readonly string[]): string | undefined {
+  if (!missesCountyAlerts(codes)) return;
+  return 'That does not cover alerts issued by county, such as a Flood Warning, which a forecast or fire zone code misses: search the county code as well (county in the nws_get_forecast location or in an nws_find_stations row).';
+}
+
+/**
+ * The same gap beside alerts a first page did return, where a watch or advisory for the zone
+ * would otherwise read as all there is. Judged on the codes NWS has a zone for.
+ */
+function countyGapBesideAlerts(
+  { zone, zones }: SearchFilters,
+  openZones: OpenZones | undefined,
+): string | undefined {
+  const unknown = openZones?.reason === 'unknown' ? openZones.codes : [];
+  if (!missesCountyAlerts(searchedCodes(zone, zones).filter((code) => !unknown.includes(code)))) {
+    return;
+  }
+  return 'Alerts issued by county, such as a Flood Warning, are not among these: search the county code as well.';
+}
+
 /**
  * What a first page that returned nothing says beside the notice for its open zones.
  * "No alerts matched" is said only of the codes NWS has a zone for, so a search
  * whose every code is unknown says nothing here, and one whose codes went unchecked
- * says only that nothing was returned.
+ * says only that nothing was returned. Either way a search by land forecast or fire
+ * zones alone also says what it cannot find.
  */
 function emptyPageNotice(
   subject: string,
@@ -715,13 +757,23 @@ function emptyPageNotice(
   guidance: string,
   openZones: OpenZones | undefined,
 ): string | undefined {
+  const searched = searchedCodes(filters.zone, filters.zones);
   if (openZones?.reason !== 'unknown') {
     const outcome = openZones ? 'were returned for' : 'matched';
-    return `No ${subject} ${outcome}: ${describeFilters(filters)}. ${guidance}`;
+    return composeNotice(
+      `No ${subject} ${outcome}: ${describeFilters(filters)}.`,
+      countyGap(searched),
+      guidance,
+    );
   }
   const zones = filters.zones?.filter((code) => !openZones.codes.includes(code));
   if (!zones?.length) return;
-  return `No ${subject} matched: ${describeFilters({ ...filters, zones })}. ${guidance}`;
+  // A county code NWS has no zone for covers nothing, so the gap is judged on the rest.
+  return composeNotice(
+    `No ${subject} matched: ${describeFilters({ ...filters, zones })}.`,
+    countyGap(zones),
+    guidance,
+  );
 }
 
 /**
@@ -774,7 +826,11 @@ async function activePage(
     alerts,
     totalCount: total,
     nextCursor,
-    notice: composeNotice(openZones && openZonesNotice(openZones, total > 0), notice),
+    notice: composeNotice(
+      openZones && openZonesNotice(openZones, total > 0),
+      !continuation && total > 0 ? countyGapBesideAlerts(filters, openZones) : undefined,
+      notice,
+    ),
   };
 }
 
@@ -886,6 +942,7 @@ async function windowPage(
     notice: composeNotice(
       retention,
       openZones && openZonesNotice(openZones, alerts.length > 0),
+      !keyset && alerts.length > 0 ? countyGapBesideAlerts(filters, openZones) : undefined,
       pageNotice,
     ),
   };
@@ -942,6 +999,8 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     },
   ],
 
+  // The name nws_get_zone_forecast gives the same code.
+  inputAliases: { zone_id: 'zone' },
   input: searchAlertsInputSchema,
 
   output: z.object({

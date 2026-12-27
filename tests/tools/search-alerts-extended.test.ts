@@ -448,13 +448,11 @@ describe('nws_search_alerts extended', () => {
         area: 'wa',
         point: ' ',
         zone: '',
-        region_type: '',
         region: [],
         event: [''],
         severity: ['Severe'],
         urgency: [],
         certainty: [],
-        status: '',
       });
       await searchAlertsTool.handler(input, ctx);
 
@@ -677,11 +675,39 @@ describe('nws_search_alerts extended', () => {
       expect(() => searchAlertsTool.input.parse({ status: 'actual' })).toThrow();
     });
 
-    it('maps a blank region_type to unset and a blank status to its default at the schema', () => {
-      const input = searchAlertsTool.input.parse({ region_type: '', status: '' });
+    it('reads a blank region_type or message_type as unset and a blank status as its default', async () => {
+      mockSearchAlerts.mockResolvedValueOnce({ alerts: [] });
 
-      expect(input.region_type).toBeUndefined();
-      expect(input.status).toBe('Actual');
+      const result = await runToolContract(searchAlertsTool, {
+        region_type: '',
+        message_type: '',
+        status: '',
+      } as never);
+
+      expect(result.isError).toBeFalsy();
+      expect(mockSearchAlerts).toHaveBeenCalledWith(
+        expect.objectContaining({
+          region_type: undefined,
+          message_type: undefined,
+          status: 'Actual',
+        }),
+        expect.anything(),
+      );
+    });
+
+    it('reads an option in another case, or padded, as the option it names', async () => {
+      mockSearchAlerts.mockResolvedValueOnce({ alerts: [] });
+
+      const result = await runToolContract(searchAlertsTool, {
+        region_type: 'land',
+        status: ' actual ',
+      } as never);
+
+      expect(result.isError).toBeFalsy();
+      expect(mockSearchAlerts).toHaveBeenCalledWith(
+        expect.objectContaining({ region_type: 'Land', status: 'Actual' }),
+        expect.anything(),
+      );
     });
 
     it('advertises region without a minimum item count so an empty array stays unset', () => {
@@ -2655,8 +2681,20 @@ describe('nws_search_alerts extended', () => {
       );
     });
 
-    it.each(['unknown', 'UNKNOWN', 'None'])('still rejects the spelling %s', async (urgency) => {
+    it.each(['unknown', 'UNKNOWN'])('reads the spelling %s as Unknown', async (urgency) => {
+      mockSearchAlerts.mockResolvedValueOnce({ alerts: [] });
+
       const result = await runToolContract(searchAlertsTool, { urgency: [urgency] } as never);
+
+      expect(result.isError).toBeFalsy();
+      expect(mockSearchAlerts).toHaveBeenCalledWith(
+        expect.objectContaining({ urgency: ['Unknown'] }),
+        expect.anything(),
+      );
+    });
+
+    it('still rejects a level NWS does not use', async () => {
+      const result = await runToolContract(searchAlertsTool, { urgency: ['None'] } as never);
 
       expect(result.isError).toBe(true);
       expect(

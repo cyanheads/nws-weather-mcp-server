@@ -1,0 +1,8 @@
+{
+  "issuanceTime": "2026-12-27T16:07:00+00:00",
+  "issuingOffice": "KWNS",
+  "productCode": "SWO",
+  "productName": "Severe Storm Outlook Narrative (AC)",
+  "productText": "\n000\nACUS01 KWNS 271607\nSWODY1\nSPC AC 271605\n\nDay 1 Convective Outlook  \nNWS Storm Prediction Center Norman OK\n1005 AM CST Sun Dec 27 2026\n\nValid 271630Z - 281200Z\n\n...THERE IS A MARGINAL RISK OF SEVERE THUNDERSTORMS ACROSS EASTERN\nNORTH CAROLINA TONIGHT...\n\n...SUMMARY...\nIsolated strong to locally severe storms could occur near coastal\nNorth Carolina tonight.\n\n...Coastal NC...\n\nA coastal low will rapidly deepen as it develop northeast along the\nGA/SC/NC coastal vicinity tonight. As this occurs, deep-layer\nsoutherly flow will increase ahead of an amplified upper trough\nshifting east across the eastern U.S. Dewpoints currently in the 30s\nand 40s across eastern NC will rapidly increase into the 50s to low\n60s near the coast as southeasterly low-level winds transport\nmoisture northward ahead of the surface low. Lapse rates will remain\npoor, but a few hundred J/kg MLCAPE within the moistening, strongly\nsheared low-level airmass could support isolated strong wind gusts.\nRicher boundary-layer moisture and a better warm sector airmass will\nlikely remain just off shore, with some low-level inhibition\npersisting. Nevertheless, favorable shear and strong forcing could\nsupport a brief tornado near the immediate coast tonight.\n\n..Leitman/Barnes.. 12/27/2026\n\n$$\n",
+  "wmoCollectiveId": "ACUS01"
+}

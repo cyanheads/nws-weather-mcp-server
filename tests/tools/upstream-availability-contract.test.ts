@@ -51,6 +51,9 @@ import {
 
 const API = 'https://api.weather.gov';
 const MARINE_GRID = `${API}/gridpoints/PQR/74,145`;
+/** The framework's hint for an upstream failure no declared reason or service hint covers. */
+const REPEAT_LATER_HINT =
+  'The upstream service is failing or unreachable, and nothing shows that this request was wrong. Wait a short time, then repeat the same call.';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -738,7 +741,7 @@ describe('upstream availability contract', () => {
           office: String(office),
           product_type: productType,
           sections: JSON.parse(String(sections)) as string[],
-        });
+        } as never);
 
         const productText = (discussion.structuredContent as { productText: string }).productText;
         expect(productText).toContain('PKZ750-281445-\nSitkinak to Castle Cape out to 15 NM-');
@@ -1505,11 +1508,11 @@ describe('upstream availability contract', () => {
 
       expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
       expect(error.data?.reason).toBeUndefined();
-      expect(error.data?.recovery).toBeUndefined();
+      expect(error.data?.recovery?.hint).toBe(REPEAT_LATER_HINT);
       expect(error.data?.status).toBe(500);
       expect(error.data?.retryAttempts).toBe(3);
       expect(error.message).toBe('NWS returned HTTP 500. (failed after 3 attempts)');
-      expect(text).not.toContain('Recovery:');
+      expect(text).toContain(`Recovery: ${REPEAT_LATER_HINT}`);
       expect(backoffDelays).toEqual([2000, 4000]);
     });
   });
@@ -1545,25 +1548,53 @@ describe('upstream availability contract', () => {
 
     const exhausted = ' (failed after 3 attempts)';
     it.each([
-      { status: 501, attempts: 1, suffix: '', code: JsonRpcErrorCode.ServiceUnavailable },
-      { status: 502, attempts: 3, suffix: exhausted, code: JsonRpcErrorCode.ServiceUnavailable },
-      { status: 503, attempts: 3, suffix: exhausted, code: JsonRpcErrorCode.ServiceUnavailable },
-      { status: 504, attempts: 3, suffix: exhausted, code: JsonRpcErrorCode.Timeout },
-    ])('surfaces a /points $status unchanged', async ({ status, attempts, suffix, code }) => {
-      http.route({ match: pointsUrl, respond: () => new Response('', { status }) });
+      {
+        status: 501,
+        attempts: 1,
+        suffix: '',
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        advice: /won't help|not help|will fail/,
+      },
+      {
+        status: 502,
+        attempts: 3,
+        suffix: exhausted,
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        advice: /Wait a short time, then repeat/,
+      },
+      {
+        status: 503,
+        attempts: 3,
+        suffix: exhausted,
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        advice: /Wait a short time, then repeat/,
+      },
+      {
+        status: 504,
+        attempts: 3,
+        suffix: exhausted,
+        code: JsonRpcErrorCode.Timeout,
+        advice: /Wait a short time, then repeat/,
+      },
+    ])(
+      'surfaces a /points $status unchanged',
+      async ({ status, attempts, suffix, code, advice }) => {
+        http.route({ match: pointsUrl, respond: () => new Response('', { status }) });
 
-      const { error, text } = errorOf(
-        await runToolContract(tools.getForecastTool, { latitude: 47.6, longitude: -122.3 }),
-      );
+        const { error, text } = errorOf(
+          await runToolContract(tools.getForecastTool, { latitude: 47.6, longitude: -122.3 }),
+        );
 
-      expect(error.code).toBe(code);
-      expect(error.data?.status).toBe(status);
-      expect(error.data?.reason).toBeUndefined();
-      expect(error.data?.recovery).toBeUndefined();
-      expect(error.message).toBe(`NWS returned HTTP ${status}.${suffix}`);
-      expect(text).not.toContain('Recovery:');
-      expect(http.calls.map((c) => c.request.url)).toEqual(Array(attempts).fill(pointsUrl));
-    });
+        expect(error.code).toBe(code);
+        expect(error.data?.status).toBe(status);
+        expect(error.data?.reason).toBeUndefined();
+        expect(error.data?.recovery?.hint).toMatch(advice);
+        expect(error.data?.recovery?.hint).not.toContain('open-ocean');
+        expect(error.message).toBe(`NWS returned HTTP ${status}.${suffix}`);
+        expect(text).toContain('Recovery:');
+        expect(http.calls.map((c) => c.request.url)).toEqual(Array(attempts).fill(pointsUrl));
+      },
+    );
   });
 
   // -------------------------------------------------------------------------

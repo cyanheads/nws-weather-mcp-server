@@ -15,9 +15,11 @@ import type { NwsService, OfficeDiscussionResult } from '@/services/nws/nws-serv
 import { partitionProduct } from '@/services/nws/product-sections.js';
 
 const mockGetOfficeDiscussion = vi.fn<NwsService['getOfficeDiscussion']>();
+/** The lookup behind an FWF's unmatched zones; no neighbor here (fwf-neighbor-office.test.ts has them). */
+const findFireZoneOffices: NwsService['findFireZoneOffices'] = async () => [];
 
 vi.mock('@/services/nws/nws-service.js', () => ({
-  getNwsService: () => ({ getOfficeDiscussion: mockGetOfficeDiscussion }),
+  getNwsService: () => ({ getOfficeDiscussion: mockGetOfficeDiscussion, findFireZoneOffices }),
 }));
 
 const { getOfficeDiscussionTool } = await import(
@@ -46,7 +48,22 @@ describe('nws_get_office_discussion', () => {
   });
 
   it('accepts valid product_type values', () => {
-    for (const type of ['AFD', 'HWO', 'ZFP', 'SPS', 'FWF', 'CWF', 'NSH', 'GLF', 'OFF'] as const) {
+    for (const type of [
+      'AFD',
+      'HWO',
+      'ZFP',
+      'SPS',
+      'FWF',
+      'CWF',
+      'NSH',
+      'GLF',
+      'OFF',
+      'SWO',
+      'QPF',
+      'TWO',
+      'TCP',
+      'TCD',
+    ] as const) {
       const input = getOfficeDiscussionTool.input.parse({ office: 'SEW', product_type: type });
       expect(input.product_type).toBe(type);
     }
@@ -222,7 +239,7 @@ describe('nws_get_office_discussion — bounded output and sections (issue #50)'
       office: product.issuingOffice.slice(1),
       product_type: product.productCode,
       ...args,
-    });
+    } as never);
     return {
       result,
       structured: result.structuredContent as Record<string, unknown>,

@@ -172,7 +172,12 @@ describe('NwsService extended', () => {
             office: 'SEW',
             productType,
             recovery: {
-              hint: `${productType} products are issued only when conditions warrant. Retry with product_type "AFD" for the always-available forecast discussion.`,
+              // An empty HWO also names the national severe storm outlook.
+              hint: expect.stringMatching(
+                new RegExp(
+                  `^${productType} products are issued only when conditions warrant\\. Retry with product_type "AFD" for the always-available forecast discussion\\.${productType === 'HWO' ? ' For severe thunderstorm risk .+ use product_type "SWO" ' : '$'}`,
+                ),
+              ),
             },
           },
         });
@@ -240,7 +245,9 @@ describe('NwsService extended', () => {
           expect((error.data.recovery as { hint: string }).hint).toBe(
             productType === 'FWF'
               ? 'Anchorage has no FWF on file: for fire weather alerts, call nws_search_alerts with the fire zone code as zone. For the forecast discussion, retry with office "AFC" and product_type "AFD".'
-              : 'For the forecast discussion, retry with office "AFC" and product_type "AFD".',
+              : productType === 'SPS'
+                ? 'Anchorage also files SPS under "AER" (Anchorage East): retry with office "AER" and product_type "SPS". For the forecast discussion, retry with office "AFC" and product_type "AFD".'
+                : 'For the forecast discussion, retry with office "AFC" and product_type "AFD".',
           );
         },
       );
@@ -262,7 +269,7 @@ describe('NwsService extended', () => {
         );
         // Unlike the AFD/ZFP hint above, it names no alternate location code.
         expect((error.data.recovery as { hint: string }).hint).toBe(
-          'Retry with product_type "AFD" for this office\'s forecast discussion. For a fire zone from an alert, use the office in that alert\'s "office" field with product_type "FWF".',
+          'Retry with product_type "AFD" for this office\'s forecast discussion. For a fire zone from an alert, use the office in that alert\'s "office" field with product_type "FWF". For fire weather alerts, call nws_search_alerts with the fire zone code as zone.',
         );
       });
     });

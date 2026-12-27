@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getNwsService } from '@/services/nws/nws-service.js';
+import { COORDINATE_ALIASES } from '../coordinate-aliases.js';
 import {
   formatAltimeter,
   formatCloudLayers,
@@ -91,6 +92,8 @@ export const getObservationsTool = tool('nws_get_observations', {
     },
   ],
 
+  // `station` is the field this tool's own answer names the station in.
+  inputAliases: { ...COORDINATE_ALIASES, station: 'station_id' },
   input: z.object({
     latitude: z
       .number()

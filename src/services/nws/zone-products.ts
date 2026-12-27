@@ -130,7 +130,7 @@ export function landProductLocations(gridIdentifier: string): readonly string[] 
 }
 
 /** `"A"`, `"A" or "B"`, `"A", "B", or "C"`. */
-function orList(values: readonly string[]): string {
+export function orList(values: readonly string[]): string {
   const quoted = values.map((value) => `"${value}"`);
   if (quoted.length < 3) return quoted.join(' or ');
   return `${quoted.slice(0, -1).join(', ')}, or ${quoted.at(-1)}`;

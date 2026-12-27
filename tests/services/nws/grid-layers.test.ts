@@ -1,7 +1,7 @@
 /**
- * @fileoverview The forecast grid's windGust layer: its interval grammar and unit, and
- * the peak gust over a forecast period.
- * @module tests/services/nws/wind-gust
+ * @fileoverview The forecast grid's interval layers: their shared interval grammar and unit
+ * checks, and each period's gust, sky cover, and temperature range from them.
+ * @module tests/services/nws/grid-layers
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,9 +9,12 @@ import {
   peakWindGustKmh,
   readSkyCoverLayer,
   readWindGustLayer,
-} from '@/services/nws/wind-gust.js';
+  temperatureRangeC,
+} from '@/services/nws/grid-layers.js';
 
 type GustValue = { validTime: unknown; value: unknown };
+
+const ONE_GUST = { validTime: '2026-11-28T13:00:00+00:00/PT1H', value: 30 };
 
 /** A grid body whose windGust layer holds `values`, in km/h unless `uom` says otherwise. */
 const gridWith = (values: GustValue[], uom: unknown = 'wmoUnit:km_h-1') => ({
@@ -70,13 +73,39 @@ describe('readWindGustLayer', () => {
   it.each([
     ['in m/s', { uom: 'wmoUnit:m_s-1', values: [] }],
     ['in knots', { uom: 'wmoUnit:kn', values: [] }],
-    ['with a null unit', { uom: null, values: [] }],
-    ['with no unit', { values: [] }],
+    ['with a null unit', { uom: null, values: [ONE_GUST] }],
+    ['with no unit', { values: [ONE_GUST] }],
   ])('refuses a layer %s', (_label, windGust) => {
     expect(readWindGustLayer({ properties: { windGust } })).toEqual({
       ok: false,
       notice: 'Wind gusts unavailable: the NWS windGust layer is not in km/h.',
     });
+  });
+
+  it.each([
+    ['no unit', { values: [] }],
+    ['a null unit', { uom: null, values: [] }],
+    ['its unit', { uom: 'wmoUnit:km_h-1', values: [] }],
+  ])('reads a layer with no intervals and %s as holding no value', (_label, windGust) => {
+    expect(readWindGustLayer({ properties: { windGust } })).toEqual({
+      ok: true,
+      hasValues: false,
+      intervals: [],
+    });
+  });
+
+  it.each([
+    ['only null values', [{ ...ONE_GUST, value: null }], false],
+    [
+      'a null and a 0',
+      [
+        { ...ONE_GUST, value: null },
+        { ...ONE_GUST, value: 0 },
+      ],
+      true,
+    ],
+  ])('says whether a layer with %s holds one', (_label, values, hasValues) => {
+    expect(readWindGustLayer(gridWith(values))).toMatchObject({ ok: true, hasValues });
   });
 
   it.each([
@@ -295,8 +324,8 @@ describe('readSkyCoverLayer', () => {
   it.each([
     ['in km/h', { uom: 'wmoUnit:km_h-1', values: [] }],
     ['in bare percent', { uom: 'percent', values: [] }],
-    ['with a null unit', { uom: null, values: [] }],
-    ['with no unit', { values: [] }],
+    ['with a null unit', { uom: null, values: [ONE_GUST] }],
+    ['with no unit', { values: [ONE_GUST] }],
   ])('refuses a skyCover layer %s', (_label, skyCover) => {
     expect(readSkyCoverLayer({ properties: { skyCover } })).toEqual({
       ok: false,
@@ -417,5 +446,43 @@ describe('meanSkyCoverPct', () => {
     expect(meanSkyCoverPct(intervals, '2026-12-14T20:00:00Z', 'not-a-date')).toBeNull();
     expect(meanSkyCoverPct(intervals, '2026-12-14T20:00:00Z', '2026-12-14T20:00:00Z')).toBeNull();
     expect(meanSkyCoverPct(intervals, '2026-12-14T21:00:00Z', '2026-12-14T20:00:00Z')).toBeNull();
+  });
+});
+
+describe('temperatureRangeC', () => {
+  /** One-hour intervals from 12:00Z on, one per value. */
+  const hourlyFrom12Z = (...values: (number | null)[]) =>
+    values.map((celsius, hour) => ({
+      startMs: Date.parse('2026-12-28T12:00:00Z') + hour * 3_600_000,
+      endMs: Date.parse('2026-12-28T13:00:00Z') + hour * 3_600_000,
+      celsius,
+    }));
+  const range = (values: (number | null)[], startHour: number, endHour: number) =>
+    temperatureRangeC(
+      hourlyFrom12Z(...values),
+      `2026-12-28T${startHour}:00:00Z`,
+      `2026-12-28T${endHour}:00:00Z`,
+    );
+
+  it.each([
+    ['the extremes whatever their order', [-5, -9.444444444444445, -7.2], 12, 15, -9.4, -5],
+    ['only the hours inside, not those touching an edge', [40, 3.26, 2.24, -40], 13, 15, 2.2, 3.3],
+    ['one hour as both', [1, -16.666666666666668, 1], 13, 14, -16.7, -16.7],
+    ['the hours that have a value', [null, 4, null], 12, 15, 4, 4],
+    ['the hours the layer has when it ends inside the period', [-1.5, -2.5], 12, 23, -2.5, -1.5],
+    ['0 as a value', [0, null], 12, 14, 0, 0],
+    ['a value that rounds to zero from below as 0, not -0', [-0.04, -0.01], 12, 14, 0, 0],
+  ])('takes %s', (_label, values, startHour, endHour, lowC, highC) => {
+    expect(range(values, startHour, endHour)).toEqual({ lowC, highC });
+  });
+
+  it.each([
+    ['nothing overlaps', [5], 14, 15],
+    ['only null values overlap', [null, 5], 12, 13],
+    ['the layer is empty', [], 12, 13],
+    ['the bounds are equal', [5], 12, 12],
+    ['the bounds are inverted', [5, 5], 14, 12],
+  ])('gives null for both when %s', (_label, values, startHour, endHour) => {
+    expect(range(values, startHour, endHour)).toEqual({ lowC: null, highC: null });
   });
 });

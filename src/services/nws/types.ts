@@ -66,14 +66,25 @@ export interface GridlessLandPoint {
 /** Resolved /points/{lat},{lon} metadata. */
 export type PointsMetadata = GriddedPoint | GridlessMarinePoint | GridlessLandPoint;
 
-/** A single forecast period (shared by standard and hourly). */
+/**
+ * A single forecast period (shared by standard and hourly). A text field NWS leaves out is
+ * `''`, as it sends an hour's `name` and `detailedForecast` itself.
+ */
 export interface ForecastPeriod {
   readonly detailedForecast: string;
   readonly dewpoint: NwsValue;
   readonly endTime: string;
-  readonly isDaytime: boolean;
+  /**
+   * °C to one decimal, the highest grid apparentTemperature among the intervals overlapping
+   * this period; null when none has a value. Present, with `feelsLikeLowC`, only when the call
+   * asked for feels-like values and the grid's apparentTemperature layer was usable.
+   */
+  readonly feelsLikeHighC?: number | null;
+  /** °C to one decimal, the lowest of the values `feelsLikeHighC` is the highest of. */
+  readonly feelsLikeLowC?: number | null;
   readonly name: string;
-  readonly number: number;
+  /** The grid values above and below that the grid covers for only part of this period. */
+  readonly partialCoverage?: readonly PartialCoverage[];
   readonly probabilityOfPrecipitation: NwsValue;
   readonly relativeHumidity: NwsValue;
   readonly shortForecast: string;
@@ -84,8 +95,17 @@ export interface ForecastPeriod {
    */
   readonly skyCoverPct?: number | null;
   readonly startTime: string;
-  readonly temperature: number;
-  readonly temperatureUnit: string;
+  /** Null when NWS sends none, as it does for hours after the office's grid ends. */
+  readonly temperature: number | null;
+  /** `F` or `C`; null when NWS names none. It can be named with a null `temperature`. */
+  readonly temperatureUnit: string | null;
+  /**
+   * °C to one decimal, the highest grid wetBulbGlobeTemperature among the intervals overlapping
+   * this period; null when none has a value. Present only when the call asked for feels-like
+   * values and the grid's wetBulbGlobeTemperature layer was usable.
+   */
+  readonly wetBulbGlobeHighC?: number | null;
+  /** 16-point compass; `''` when NWS gives none, as at 0 mph. */
   readonly windDirection: string;
   /**
    * Whole km/h, the highest grid windGust among the intervals overlapping this period;
@@ -93,7 +113,16 @@ export interface ForecastPeriod {
    * grid's gust layer was usable.
    */
   readonly windGustKmh?: number | null;
-  readonly windSpeed: string;
+  /** Null when NWS sends none, as it does for periods after the office's wind grid ends. */
+  readonly windSpeed: string | null;
+}
+
+/** A period's value taken from fewer grid hours than the period has. */
+export interface PartialCoverage {
+  readonly coveredHours: number;
+  /** The output field or fields the value fills, as a caller reads them. */
+  readonly fields: string;
+  readonly periodHours: number;
 }
 
 /** Forecast response from /gridpoints/{wfo}/{x},{y}/forecast. */
@@ -266,27 +295,6 @@ export interface Station {
   readonly name: string;
   readonly stationId: string;
   readonly timeZone: string;
-}
-
-/** Product list entry from /products/types/{type}/locations/{office} — no productText. */
-export interface ProductListEntry {
-  readonly id: string;
-  readonly issuanceTime: string;
-  readonly issuingOffice: string;
-  readonly productCode: string;
-  readonly productName: string;
-  readonly wmoCollectiveId: string;
-}
-
-/** Full product from /products/{id} — includes productText. */
-export interface ProductDetail extends ProductListEntry {
-  readonly productText: string;
-}
-
-/** Zone forecast response from /zones/forecast/{zone_id}/forecast. */
-export interface ZoneForecastResponse {
-  readonly periods: readonly ZoneForecastPeriod[];
-  readonly updated: string;
 }
 
 /** Single period from a zone forecast. */

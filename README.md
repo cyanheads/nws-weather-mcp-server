@@ -53,7 +53,7 @@ Real-time US weather from the National Weather Service: forecasts, active and re
 | Resource | Description |
 |:---------|:------------|
 | `nws://alert-types` | Static list of all valid NWS alert event type names. |
-| `skill://nws-weather-guide/SKILL.md` | Decision gates for combining forecasts, alerts, station trends, and forecaster discussions. |
+| `skill://nws-weather-guide/SKILL.md` | Decision gates for combining forecasts, alerts, river gauges, storm reports, station trends, and forecaster discussions. |
 
 Alert types are also reachable via `nws_list_alert_types`. The weather guide is available through the MCP Skills extension and in the plugin's `skills/` directory.
 

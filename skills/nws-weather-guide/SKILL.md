@@ -1,6 +1,6 @@
 ---
 name: nws-weather-guide
-description: Reconcile nws_* forecasts, active and recent alerts, station trends, and forecaster discussions for a time-and-location weather decision. Use when planning outdoor activity, checking a claimed all-clear, asking whether a place was under a warning at a past time, comparing an alert update, or explaining changing conditions across these sources.
+description: Reconcile nws_* forecasts, active and recent alerts, river gauges, storm reports, station trends, and forecaster discussions for a time-and-location weather decision. Use when planning outdoor activity, checking a claimed all-clear, asking whether a river will flood, what a storm did, or whether a place was under a warning at a past time, looking days ahead for severe or tropical weather, comparing an alert update, or explaining changing conditions across these sources.
 license: Apache-2.0
 metadata:
   author: "cyanheads"

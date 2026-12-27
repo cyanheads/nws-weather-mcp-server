@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.14.0](changelog/0.14.x/0.14.0.md) — 2026-12-27 · ⚠️ Breaking
+
+Two new tools: nws_get_river_forecast for river levels, official forecasts, and flood stages, and nws_search_storm_reports for what a storm did. Forecasts gain feels-like temperatures, office discussions gain the national severe storm, rainfall, and tropical outlooks, and a forecast with one incomplete period no longer fails.
+
 ## [0.13.1](changelog/0.13.x/0.13.1.md) — 2026-12-15
 
 nws_search_alerts takes several areas or zones in one request and says when NWS has no zone with a searched code; nws_get_forecast returns the fire weather zone; times in text carry the exact value NWS gave; zone forecast and office discussion errors name the call to make instead; observation history says when a window starts before retention.

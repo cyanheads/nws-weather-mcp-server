@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/nws-weather-mcp-server</h1>
-  <p><b>Get US weather forecasts, active and recent alerts, and current observations via the National Weather Service API. STDIO or Streamable HTTP.</b>
-  <div>10 Tools • 2 Resources</div>
+  <p><b>Get US weather forecasts, active and recent alerts, current observations, river forecasts, and storm reports from the National Weather Service. STDIO or Streamable HTTP.</b>
+  <div>12 Tools • 2 Resources</div>
   </p>
 </div>
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.13.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nws-weather-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nws-weather-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nws-weather-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.0.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.14.0-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/nws-weather-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/nws-weather-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/nws-weather-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0%2B-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -29,21 +29,23 @@
 
 ## Overview
 
-Real-time US weather from the National Weather Service: forecasts, active and recent alerts, current conditions, and forecaster discussions for any point in the 50 states and US territories, plus zone forecasts, coastal and marine alerts, and a week of station history. No API key required.
+Real-time US weather from the National Weather Service: forecasts, active and recent alerts, current conditions, and forecaster discussions for any point in the 50 states and US territories, plus river levels and forecasts, storm reports, zone forecasts, national storm and rainfall outlooks, coastal and marine alerts, and a week of station history. No API key required.
 
 ### Tools
 
 | Tool | Description |
 |:----------|:------------|
-| `nws_get_forecast` | 7-day or hourly forecast for coordinates. Resolves NWS grid internally; optional precipitation amounts, peak wind gusts, and mean sky cover. |
+| `nws_get_forecast` | 7-day or hourly forecast for coordinates. Resolves NWS grid internally; optional precipitation amounts, peak wind gusts, mean sky cover, and feels-like temperature. |
 | `nws_search_alerts` | Active weather alerts, or the alert messages issued in a window within the last 7 days, filtered by one or more areas or zones, point, event, severity, urgency, certainty, message type, and status. |
 | `nws_get_alert` | One alert message by ID, current or superseded (~7-day retention). |
 | `nws_get_alert_counts` | Active alert counts nationwide, per state/territory or marine area, and per marine region. |
 | `nws_get_observations` | Current conditions by coordinates (nearest station) or station ID. |
 | `nws_get_observation_history` | A station's recent observations, newest first, paged back through the ~7 days NWS keeps. |
 | `nws_find_stations` | Nearby observation stations sorted by distance with bearing. |
+| `nws_get_river_forecast` | River levels, official river forecasts, and flood stages for the gauges near a point, or one gauge with what floods at each level and its forecast series. |
+| `nws_search_storm_reports` | Preliminary storm reports around a point from the last 7 days: snowfall, rain, hail, and wind amounts, flooding, and damage. |
 | `nws_list_alert_types` | All valid alert event type names for filter discovery. |
-| `nws_get_office_discussion` | Latest narrative product (AFD, HWO, ZFP, SPS, FWF, or a marine CWF, NSH, GLF, OFF) from a Weather Forecast Office or marine forecast center; a product too large to inline comes back as a section outline. |
+| `nws_get_office_discussion` | Latest narrative product from a Weather Forecast Office (AFD, HWO, ZFP, SPS, FWF), a marine forecast center (CWF, NSH, GLF, OFF), or a national center (severe storm, excessive rainfall, and tropical outlooks, and storm advisories: SWO, QPF, TWO, TCP, TCD); a product too large to inline comes back as a section outline. |
 | `nws_get_zone_forecast` | Text forecast periods for an NWS forecast zone, checked against its source product's expiry. |
 
 ### Resources
@@ -62,11 +64,13 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 - `latitude` + `longitude`; returns 14 named 12-hour periods (~7 days) by default, or with `hourly: true` one-hour periods with dewpoint and humidity (~156 over 7 days, paged by `limit`)
 - `limit` (default 48, at most 156) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`
 - `nextCursor` carries its mode and page size, so an hourly walk continues hourly without resending `hourly: true`
-- `include_gusts: true` adds each period's peak wind gust as `windGustKmh`, read from the NWS grid's `windGust` layer: the highest gust among the grid intervals overlapping the period, so a 12-hour period reports its peak, not the gust at every hour in it. `null` when no interval has a value; unavailable gusts are explained in `notice` and leave the forecast intact. Applies per call, including cursor pages, and shares one grid request with `include_amounts` and `include_sky_cover`
-- `include_sky_cover: true` adds each period's duration-weighted mean sky cover as `skyCoverPct` (whole percent), read from the NWS grid's `skyCover` layer: weighted across overlapping non-null intervals, so a 12-hour period reports its mean, not the sky cover at every hour in it. `null` when no overlapping interval has a value; unavailable sky cover is explained in `notice` and leaves the forecast intact. Applies per call, including cursor pages, and shares one grid request with `include_amounts` and `include_gusts`
+- `include_gusts: true` adds each period's peak wind gust as `windGustKmh`, read from the NWS grid's `windGust` layer: the highest gust among the grid intervals overlapping the period, so a 12-hour period reports its peak, not the gust at every hour in it. `null` when no interval has a value; unavailable gusts are explained in `notice` and leave the forecast intact. Applies per call, including cursor pages, and shares one grid request with every other `include_*` flag
+- `include_sky_cover: true` adds each period's duration-weighted mean sky cover as `skyCoverPct` (whole percent), read from the NWS grid's `skyCover` layer: weighted across overlapping non-null intervals, so a 12-hour period reports its mean, not the sky cover at every hour in it. `null` when no overlapping interval has a value; unavailable sky cover is explained in `notice` and leaves the forecast intact. Applies per call, including cursor pages, and shares one grid request with every other `include_*` flag
+- `include_feels_like: true` adds each period's lowest and highest feels-like temperature (`feelsLikeLowC`, `feelsLikeHighC`: wind chill in cold, heat index in heat) and highest wet-bulb globe temperature (`wetBulbGlobeHighC`, heat stress in direct sun), read from the NWS grid's `apparentTemperature` and `wetBulbGlobeTemperature` layers, in °C to one decimal. An hourly period's low and high are equal. `null` when no interval with a value overlaps the period; a layer NWS has no values for is named in `notice`, its fields are left off, and the other's stay. Some offices publish no wet-bulb globe temperature. Applies per call, including cursor pages, and shares one grid request with every other `include_*` flag
 - `location` names the nearest named place NWS gives for the point, with `distanceFromCityKm` and `bearingFromCity` from that place to the point, and `gridElevationM`, the elevation of the forecast grid cell the periods describe
 - `include_amounts: true` adds every native `quantitativePrecipitation`, `snowfallAmount`, and `iceAccumulation` interval as `precipitationAmounts` (`layer`, `uom`, `values` with `validTime` and `value`), plus the separate `amountsUpdateTime`. Default false; resend it on any cursor page that needs amounts. Interval strings, units, zeroes, and nulls stay unchanged. Missing layers and unavailable amounts are explained in `notice`; present empty layers carry `values: []`. Absent units or update time are null. An unavailable amount feed leaves the main forecast available.
 - Returns `updateTime`, when the grid's forecast data was last updated, beside `generatedAt`; a `notice` flags a grid not updated in more than 24 hours
+- A period NWS sends without a wind or a temperature, as it does for hours after an office's gridded data ends, is returned with `windSpeed` or `temperature` `null`, and the text says "not reported"
 - Returns the `forecastZone`, `county`, and `fireWeatherZone` zone codes for chaining into `nws_search_alerts`. The fire weather zone is numbered separately from the forecast zone, so the two can differ, and is `null` when NWS names none; its forecast is the zone's segment of the office's FWF (`nws_get_office_discussion` with `product_type: "FWF"`, `sections: [<fireWeatherZone>]`, and `location.office`), which some offices do not file
 - Marine coordinates fail with `marine_forecast_unsupported`, whose recovery sends the marine zone to `nws_get_zone_forecast` for its text forecast of wind and seas (for a zone with no zone forecast, that error names the `nws_get_office_discussion` call that returns its marine product segment), and land points NWS serves no forecast grid for fail with `no_forecast_grid`
 
@@ -76,7 +80,7 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 - At most one location filter (`area`, `areas`, `point`, `zone`, `zones`, `region_type`, or `region`), or none for a national search; `areas` and `zones` (`zones` at most 400 codes) search several in one NWS request, and an alert affecting several is returned and counted once. `zone` takes a county, forecast, or fire zone code: a county code finds alerts issued by county, forecast zone, and fire zone alike, a forecast zone code misses those issued by county (e.g., a Flood Warning), and a fire zone code that is not also a forecast zone code (e.g., `CAZ288`) finds fire weather alerts alone; `urgency` also takes `Unknown`; `event` matches case-insensitively and partially; `status` defaults to `Actual` (also `Exercise`, `System`, `Test`, `Draft`); `message_type` (`Alert`, `Update`, `Cancel`) filters active and windowed searches alike
 - `start` and/or `end` (ISO 8601 date-times with seconds and an offset, read as in `nws_get_observation_history`; either alone, or equal to each other) switch to window mode: every alert message issued in the window, updates and cancellations included, newest first, for questions like whether a place was under a warning at a past time. Both ends are inclusive and bound when a message was sent, not when its hazard was in effect, so a warning issued before `start` is missed even while still in effect. NWS keeps messages for 7 days; a window reaching past that says so in `notice`. Malformed or calendar-invalid values, or `start` after `end`, fail with `invalid_time_window`
-- NWS answers a zone code it has no zone for as it answers a quiet zone, with no alerts and no sign. A first page therefore looks up, in the NWS zone list, a `zone` that returned no alerts and each `zones` code that no returned alert names: `notice` names a code NWS has no current zone for, or one that could not be checked, and finding no alerts is then no all-clear for it. Invalid codes are named in the error, before any request
+- NWS answers a zone code it has no zone for as it answers a quiet zone, with no alerts and no sign. A first page therefore looks up, in the NWS zone list, a `zone` that returned no alerts and each `zones` code that no returned alert names: `notice` names a code NWS has no current zone for, or one that could not be checked, and finding no alerts is then no all-clear for it. A search by land forecast or fire zone codes, with no county code of the same state, also says that alerts issued by county are not covered. Invalid codes are named in the error, before any request
 - A windowed search reports `shown` without `totalCount`, since NWS gives no total; `event` still matches partially, and a term matching no event type returns no alerts with a `notice`
 - `limit` (default 25, at most 499) sets the page size; a larger limit is served at the cap and reported through `requestedLimit`/`effectiveLimit`. An active search's `totalCount` still reports every distinct match, so a small limit gives a digest of a broad search
 - `nextCursor` carries the query's filters, window, and page size, so pass it back as `cursor` on its own; filters sent with it are ignored. A windowed walk returns each message once, however many share an issuance time
@@ -125,6 +129,28 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 
 ---
 
+### `nws_get_river_forecast` <sub>tool</sub>
+
+- `latitude` + `longitude` with `radius_km` (default 50, at most 500) lists river gauges nearest first; `forecast_only` keeps those with a current NWS forecast; `limit` (default 10, at most 500) sets the page size. Or `gauge_id`: an NWS gauge ID (`MWEC1`) or a USGS site number (`11466800`)
+- Each gauge carries its latest observation, the highest value in the official forecast with its time and issuance, the NWS flood category of both, and the level where each flood category starts. The highest value is not always a crest: `notice` says when a forecast is still rising at its last point, or has nothing higher than its next one
+- `gauge_id` adds what floods at each level, the record crest, flood flows, NWS's notes, and every point of the forecast (hourly or 6-hourly, about 3 to 10 days)
+- Values keep NWS's units (`ft`, `kcfs`, and `cfs` for flood flows), with the unit beside each; a flow gauge's impacts are flows
+- A gauge with no forecast, or with no flood stages, is reported as unknown, never as no flooding. Fewer than one gauge in five has a current forecast. There are no gauges in Guam, the Northern Mariana Islands, or American Samoa
+- NWS's river API allows 10 requests in 5 minutes for each client address, so every caller of one server shares them. Only `gauge_id` uses it (1 or 2 requests, kept for 5 minutes); past the limit it answers from the NWS map service without the added detail, and says when to ask again. A USGS number the map service can't look up fails as `rate_limited`
+
+---
+
+### `nws_search_storm_reports` <sub>tool</sub>
+
+- `latitude` + `longitude`; optional `radius_km` (default 50, at most 500), `hours` back by event time (default 24, at most 168), and `event_types`, each a type or a word from one (`flood` keeps every flood type; `thunderstorm wind` leaves out the `Non-Tstm` types)
+- Newest first, with UTC time, place, county or marine zone, position, distance and bearing, amount with its unit and whether it was measured or estimated, who reported it, remarks in full, and the office that filed it
+- Reads the Local Storm Report (`LSR`) products of every forecast office in reach; a report a summary repeats is returned once, and two that differ in anything are both returned
+- The `notice` says when a product or part of the list could not be read, so `totalCount` is not complete, and what an empty result does not show
+- `limit` (default 25, at most 500) with a `cursor` that neither repeats nor skips a report when new ones are filed between pages; send it with the same coordinates
+- A term that is no report type fails with `unknown_event_type` and lists the types; a circle no forecast office covers fails with `out_of_scope`
+
+---
+
 ### `nws_list_alert_types` <sub>tool</sub>
 
 - Returns the full set of event types the NWS API recognizes (e.g., "Tornado Warning", "Heat Advisory")
@@ -135,10 +161,12 @@ Alert types are also reachable via `nws_list_alert_types`. The weather guide is 
 ### `nws_get_office_discussion` <sub>tool</sub>
 
 - `office`: usually the 3-letter WFO code (e.g., "SEW" for Seattle) returned as the `office` field by `nws_get_forecast`; `product_type`: `AFD` (default), `HWO`, `ZFP`, `SPS`, `FWF` (Fire Weather Planning Forecast), or a marine text forecast with one segment per marine zone: `CWF` (Coastal Waters), `NSH` (Nearshore, Great Lakes), `GLF` (Great Lakes Open Lakes), `OFF` (Offshore). Marine products are filed under their own location codes: lake codes (`LS`, `LM`, …) for GLF, marine center codes (e.g., `NT4`) for OFF, and some area codes (e.g., `PPG`) for CWF
+- National centers' products are filed under codes of their own: `SWO` (severe storm outlook) under `DY1`, `DY2`, `DY3`, `D48`, and `MCD` (mesoscale discussions); `QPF` under `ERD` (excessive rainfall) and `HSD` (heavy snow and icing); `TWO` (tropical weather outlook) by basin (`AT`, `EP`, `CP`; `SAT` and `SEP` in Spanish); `TCP` and `TCD` (storm advisory and forecast discussion) under one code per active storm, e.g. `AT4`. A code with nothing on file fails with `no_products`, which names the codes that have one
+- A `notice` flags a storm advisory or tropical outlook issued more than 12 hours ago and a severe storm or rainfall outlook issued more than 24 hours ago, since NWS keeps products about 7 days and an advisory can outlive its storm. A mesoscale discussion always says others may be in effect beside it
 - Returns `productText` plus `issuanceTime`, `issuingOffice`, `productName`, `productCode`, `wmoCollectiveId`; `content[]` carries the product text in a `text` code block, so fixed-width tables keep their columns; an unknown office, or one with no current product of the requested type, fails with `no_products`
 - A product too large to inline (most ZFPs and FWFs) returns an `outline` of its sections instead of `productText`; pass `sections` (AFD section names, or zone codes for every other type) to get the matching sections, and an unknown name fails with `unknown_section`; a marine zone's forecast is its segment of a CWF, NSH, GLF, or OFF
 - The newest product on file can be past its expiry: when every zone segment the response carries has passed the expiry in its UGC line (only the selected segments with `sections`), a `notice` names that time and says the product is no longer in effect. An SPS usually is, and its notice points to `nws_search_alerts` with event "Special Weather Statement" for statements in effect now; AFD carries no expiry
-- A fire weather zone gets its forecast from the FWF: `product_type: "FWF"`, `sections: [<zone code>]`, and as `office` the one that came with the code, the alert's `office` field for an alert zone typed `fire` or `location.office` from `nws_get_forecast` for its `fireWeatherZone`; some offices file no FWF
+- A fire weather zone gets its forecast from the FWF: `product_type: "FWF"`, `sections: [<zone code>]`, and as `office` the one that came with the code, the alert's `office` field for an alert zone typed `fire` or `location.office` from `nws_get_forecast` for its `fireWeatherZone`. A few zones are in a neighboring office's FWF, and the `unknown_section` error names that office and the call; some offices file no FWF
 - A land zone's text forecast is usually its segment of the office's ZFP, which is not always filed under the office code: San Juan's is under `PR`, and some of Fairbanks's zones are under `WCZ` and `NSB`. For a land zone it serves no forecast for, `nws_get_zone_forecast` names the call
 
 ---
@@ -232,7 +260,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Source development requires [Bun v1.4.4+](https://bun.sh/). The published executable also runs on [Node.js v24+](https://nodejs.org/).
+Source development requires [Bun v1.5.0+](https://bun.sh/). The published executable also runs on [Node.js v24+](https://nodejs.org/).
 
 ```sh
 git clone https://github.com/cyanheads/nws-weather-mcp-server.git
@@ -276,6 +304,8 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | `src/mcp-server/tools/definitions/` | Tool definitions (`*.tool.ts`). |
 | `src/mcp-server/resources/definitions/` | Resource definitions (`*.resource.ts`). |
 | `src/services/nws/` | NWS API client and response types. |
+| `src/services/nwps/` | River gauges: map service searches, and single gauges from the National Water Prediction Service API. |
+| `src/services/storm-reports/` | Storm report search: office lookup, `LSR` product reads and parsing, report types. |
 | `src/config/` | Environment variable parsing and validation with Zod. |
 | `tests/` | Unit and integration tests mirroring `src/`. |
 

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "nws-weather-mcp-server",
-  "version": "0.13.1",
-  "description": "Get US weather forecasts, active and recent alerts, and current observations via the National Weather Service API. STDIO or Streamable HTTP.",
+  "version": "0.14.0",
+  "description": "Get US weather forecasts, active and recent alerts, current observations, river forecasts, and storm reports from the National Weather Service. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -21,6 +21,8 @@
     "forecast",
     "alerts",
     "observations",
+    "river-forecast",
+    "storm-reports",
     "typescript",
     "bun",
     "stdio",

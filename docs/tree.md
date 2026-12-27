@@ -1,6 +1,6 @@
 # nws-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-15 13:42:46
+Generated on: 2026-12-27 19:23:32
 
 ```text
 nws-weather-mcp-server/
@@ -28,6 +28,7 @@ nws-weather-mcp-server/
 │   ├── 0.11.x/
 │   ├── 0.12.x/
 │   ├── 0.13.x/
+│   ├── 0.14.x/
 │   ├── 0.5.x/
 │   ├── 0.6.x/
 │   ├── 0.7.x/
@@ -140,7 +141,6 @@ nws-weather-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   ├── split-changelog.ts
 │   └── tree.ts
@@ -164,25 +164,47 @@ nws-weather-mcp-server/
 │   │       │   ├── get-observation-history.tool.ts
 │   │       │   ├── get-observations.tool.ts
 │   │       │   ├── get-office-discussion.tool.ts
+│   │       │   ├── get-river-forecast.tool.ts
 │   │       │   ├── get-zone-forecast.tool.ts
 │   │       │   ├── index.ts
 │   │       │   ├── list-alert-types.tool.ts
-│   │       │   └── search-alerts.tool.ts
+│   │       │   ├── search-alerts.tool.ts
+│   │       │   └── search-storm-reports.tool.ts
 │   │       ├── alert-output.ts
+│   │       ├── coordinate-aliases.ts
 │   │       ├── date-time.ts
 │   │       ├── format-utils.ts
 │   │       ├── page-limit.ts
 │   │       ├── retention.ts
+│   │       ├── river-gauge-output.ts
 │   │       └── unset-if-blank.ts
 │   ├── services/
-│   │   └── nws/
-│   │       ├── call-deadline.ts
-│   │       ├── interior-point.ts
-│   │       ├── nws-service.ts
-│   │       ├── product-sections.ts
-│   │       ├── types.ts
-│   │       ├── wind-gust.ts
-│   │       └── zone-products.ts
+│   │   ├── nwps/
+│   │   │   ├── forecast-outlook.ts
+│   │   │   ├── gauge-map.ts
+│   │   │   ├── gauge-record.ts
+│   │   │   ├── nwps-service.ts
+│   │   │   ├── reading.ts
+│   │   │   └── types.ts
+│   │   ├── nws/
+│   │   │   ├── grid-layers.ts
+│   │   │   ├── interior-point.ts
+│   │   │   ├── nws-service.ts
+│   │   │   ├── office-products.ts
+│   │   │   ├── outlook-products.ts
+│   │   │   ├── product-sections.ts
+│   │   │   ├── types.ts
+│   │   │   └── zone-products.ts
+│   │   ├── storm-reports/
+│   │   │   ├── event-types.ts
+│   │   │   ├── lsr-product.ts
+│   │   │   ├── office-time.ts
+│   │   │   └── storm-report-service.ts
+│   │   ├── upstream/
+│   │   │   ├── call-deadline.ts
+│   │   │   ├── json-request.ts
+│   │   │   └── map-service.ts
+│   │   └── geo.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -192,15 +214,21 @@ nws-weather-mcp-server/
 │   │   │   ├── afc-afd.json
 │   │   │   ├── akq-zfp.json
 │   │   │   ├── alu-cwf.json
+│   │   │   ├── at-two.json
+│   │   │   ├── at4-tcd.json
+│   │   │   ├── at4-tcp.json
 │   │   │   ├── bis-fwf.json
 │   │   │   ├── box-afd.json
 │   │   │   ├── dvn-sps.json
+│   │   │   ├── dy1-swo.json
+│   │   │   ├── erd-qpf.json
 │   │   │   ├── gum-cwf.json
 │   │   │   ├── key-zfp.json
 │   │   │   ├── lot-hwo.json
 │   │   │   ├── lot-nsh.json
 │   │   │   ├── lox-afd.json
 │   │   │   ├── ls-glf.json
+│   │   │   ├── mcd-swo.json
 │   │   │   ├── nt4-off.json
 │   │   │   ├── nt5-off.json
 │   │   │   ├── otx-zfp.json
@@ -214,7 +242,28 @@ nws-weather-mcp-server/
 │   │   │   ├── sto-zfp-1833.json
 │   │   │   ├── sto-zfp.json
 │   │   │   └── twc-fwf.json
-│   │   └── nws-responses.ts
+│   │   ├── rivers/
+│   │   │   ├── forecast-ALFW1.json
+│   │   │   ├── forecast-AZAO3.json
+│   │   │   ├── forecast-BFDF1.json
+│   │   │   ├── forecast-CONF1.json
+│   │   │   ├── forecast-MWEC1.json
+│   │   │   ├── forecast-WCLA3.json
+│   │   │   ├── gauge-ACYN4.json
+│   │   │   ├── gauge-ALFW1.json
+│   │   │   ├── gauge-ALSQ9.json
+│   │   │   ├── gauge-AZAO3.json
+│   │   │   ├── gauge-BCTU1.json
+│   │   │   ├── gauge-BURC1.json
+│   │   │   ├── gauge-ESLN8.json
+│   │   │   ├── gauge-MWEC1.json
+│   │   │   ├── map-forecast.json
+│   │   │   └── map-observed.json
+│   │   ├── forecast-captures.ts
+│   │   ├── nws-responses.ts
+│   │   ├── river-upstream.ts
+│   │   ├── storm-report-products.ts
+│   │   └── storm-report-upstream.ts
 │   ├── helpers/
 │   │   ├── counter-recorder.ts
 │   │   └── fake-timeout-signals.ts
@@ -226,35 +275,59 @@ nws-weather-mcp-server/
 │   ├── scripts/
 │   │   └── clean-mcpb.test.ts
 │   ├── services/
-│   │   └── nws/
-│   │       ├── call-deadline.test.ts
-│   │       ├── forecast-amounts.test.ts
-│   │       ├── interior-point.test.ts
-│   │       ├── nws-service-extended.test.ts
-│   │       ├── nws-service.test.ts
-│   │       ├── product-sections.test.ts
-│   │       ├── wind-gust.test.ts
-│   │       └── zone-products.test.ts
+│   │   ├── nwps/
+│   │   │   ├── forecast-outlook.test.ts
+│   │   │   ├── gauge-map.test.ts
+│   │   │   ├── gauge-record.test.ts
+│   │   │   ├── nwps-service.test.ts
+│   │   │   └── reading.test.ts
+│   │   ├── nws/
+│   │   │   ├── forecast-amounts.test.ts
+│   │   │   ├── forecast-grid-layers.test.ts
+│   │   │   ├── forecast-periods.test.ts
+│   │   │   ├── grid-layers.test.ts
+│   │   │   ├── interior-point.test.ts
+│   │   │   ├── nws-service-extended.test.ts
+│   │   │   ├── nws-service.test.ts
+│   │   │   ├── office-filing.test.ts
+│   │   │   ├── product-sections.test.ts
+│   │   │   └── zone-products.test.ts
+│   │   ├── storm-reports/
+│   │   │   ├── event-types.test.ts
+│   │   │   ├── lsr-product.test.ts
+│   │   │   ├── office-time.test.ts
+│   │   │   └── storm-report-service.test.ts
+│   │   ├── upstream/
+│   │   │   ├── call-deadline.test.ts
+│   │   │   ├── json-request-pacing.test.ts
+│   │   │   ├── json-request.test.ts
+│   │   │   └── map-service.test.ts
+│   │   └── geo.test.ts
 │   └── tools/
 │       ├── count-vocabulary.test.ts
 │       ├── date-time.test.ts
 │       ├── find-stations.tool.test.ts
 │       ├── format-utils.test.ts
+│       ├── fwf-neighbor-office.test.ts
 │       ├── get-alert-counts.tool.test.ts
 │       ├── get-alert.tool.test.ts
 │       ├── get-forecast.tool.test.ts
 │       ├── get-observation-history.tool.test.ts
 │       ├── get-observations.tool.test.ts
 │       ├── get-office-discussion.tool.test.ts
+│       ├── get-river-forecast.tool.test.ts
 │       ├── get-zone-forecast.tool.test.ts
+│       ├── input-aliases.test.ts
 │       ├── list-alert-types.tool.test.ts
 │       ├── observation-format.test.ts
 │       ├── office-discussion-extended.test.ts
+│       ├── office-outlooks.test.ts
 │       ├── page-limit.test.ts
 │       ├── retention.test.ts
 │       ├── search-alerts-extended.test.ts
 │       ├── search-alerts-zones.test.ts
 │       ├── search-alerts.tool.test.ts
+│       ├── search-storm-reports.tool.test.ts
 │       ├── security.test.ts
 │       ├── upstream-availability-contract.test.ts
 │       ├── zone-forecast-extended.test.ts

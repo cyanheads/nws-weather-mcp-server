@@ -1,7 +1,7 @@
 {
   "name": "nws-weather-mcp-server",
-  "version": "0.13.1",
-  "description": "Get US weather forecasts, active and recent alerts, and current observations via the National Weather Service API. STDIO or Streamable HTTP.",
+  "version": "0.14.0",
+  "description": "Get US weather forecasts, active and recent alerts, current observations, river forecasts, and storm reports from the National Weather Service. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -10,12 +10,14 @@
   "homepage": "https://github.com/cyanheads/nws-weather-mcp-server#readme",
   "repository": "https://github.com/cyanheads/nws-weather-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "weather", "nws", "national-weather-service", "forecast", "alerts", "observations", "typescript"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "weather", "nws", "national-weather-service", "forecast", "alerts", "observations",
+    "river-forecast",
+    "storm-reports", "typescript"],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "nws-weather-mcp-server",
-    "shortDescription": "Get US weather forecasts, active and recent alerts, and current observations via the National Weather Service API.",
-    "longDescription": "Real-time US weather from the National Weather Service API (api.weather.gov), covering the 50 states, US territories, and adjacent marine areas. Ten tools: 7-day and hourly forecasts, active alerts and the alert messages issued in the last 7 days, filtered by area/zone/event/severity, single-alert lookup by ID (including superseded messages), national alert counts per state and marine region, current observations from the nearest station, up to 7 days of a station's observation history, nearby station discovery, alert event-type listing, forecast-office narrative products (AFD/HWO/ZFP/SPS/FWF, marine CWF/NSH/GLF/OFF), and zone-level text forecasts. The API does not geocode — resolve place names to latitude/longitude before calling. No API key required. Runs over STDIO or Streamable HTTP.",
+    "shortDescription": "Get US weather forecasts, active and recent alerts, current observations, river forecasts, and storm reports from the National Weather Service.",
+    "longDescription": "Real-time US weather from the National Weather Service, covering the 50 states, US territories, and adjacent marine areas. Twelve tools: 7-day and hourly forecasts, active alerts and the alert messages issued in the last 7 days, filtered by area/zone/event/severity, single-alert lookup by ID (including superseded messages), national alert counts per state and marine region, current observations from the nearest station, up to 7 days of a station's observation history, nearby station discovery, alert event-type listing, forecast-office narrative products (AFD/HWO/ZFP/SPS/FWF, marine CWF/NSH/GLF/OFF), national severe storm, rainfall, and tropical outlooks (SWO/QPF/TWO/TCP/TCD), zone-level text forecasts, river levels and official river forecasts, and preliminary storm reports. The API does not geocode — resolve place names to latitude/longitude before calling. No API key required. Runs over STDIO or Streamable HTTP.",
     "developerName": "cyanheads",
     "category": "data",
     "capabilities": ["Read"],

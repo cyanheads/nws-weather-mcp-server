@@ -480,6 +480,27 @@ describe('an answer that may be incomplete', () => {
       '1 report entry is left out for want of a readable time, position, or type, and may belong to this search. The products are at https://api.weather.gov/products/types/LSR/locations/STO.',
     );
   });
+
+  it('points to the whole product list for a product that names no office', async () => {
+    const text = productText({ entries: [{ time: '0457 AM' }] });
+    stubStormReportUpstream({
+      products: [
+        {
+          id: 'a',
+          issuanceTime: '2026-12-27T13:12:00+00:00',
+          productText: text.replace('LSRSTO', ''),
+        },
+        {
+          id: 'b',
+          issuanceTime: '2026-12-27T13:10:00+00:00',
+          productText: text.replace('39.30N', '39.3ON'),
+        },
+      ],
+    });
+    expect((await call(TRUCKEE)).structured.notice).toContain(
+      'The products are at https://api.weather.gov/products/types/LSR and https://api.weather.gov/products/types/LSR/locations/STO.',
+    );
+  });
 });
 
 describe('paging', () => {

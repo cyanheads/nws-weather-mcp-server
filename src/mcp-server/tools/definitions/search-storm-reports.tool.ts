@@ -151,8 +151,9 @@ function gapsNotice(
 function unreadableNotice({ gaps }: StormReportSearch): string | undefined {
   const { count, offices } = gaps.unreadableEntries;
   if (count === 0) return;
+  // A product that names no office is found only in the list of every office's.
   const products = offices.map(
-    (office) => `https://api.weather.gov/products/types/LSR/locations/${office}`,
+    (office) => `https://api.weather.gov/products/types/LSR${office && `/locations/${office}`}`,
   );
   const entries = count === 1 ? '1 report entry is' : `${count} report entries are`;
   return `${entries} left out for want of a readable time, position, or type, and may belong to this search. The products are at ${products.join(' and ')}.`;

@@ -1,0 +1,27 @@
+{
+  "results": [
+    {
+      "layerId": 1,
+      "layerName": "Day 1 Categorical Outlook",
+      "displayFieldName": "valid",
+      "value": "202612291300",
+      "attributes": {
+        "objectid": 1,
+        "dn": 2,
+        "valid": "202612291300",
+        "expire": "202612301200",
+        "issue": "202612291251",
+        "label": "TSTM",
+        "label2": "General Thunderstorms Risk",
+        "stroke": "#55BB55",
+        "fill": "#C1E9C1",
+        "idp_ingestdate": 1798549120000,
+        "idp_filedate": 1798548921000,
+        "idp_source": "day1otlk_20261229_1300_cat",
+        "shape": "Polygon",
+        "st_area(shape)": 152973386089.20258,
+        "st_perimeter(shape)": 2707294.7794812587
+      }
+    }
+  ]
+}

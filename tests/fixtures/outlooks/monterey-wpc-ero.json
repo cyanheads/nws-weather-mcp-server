@@ -1,0 +1,96 @@
+{
+  "results": [
+    {
+      "layerId": 0,
+      "layerName": "Excessive Rainfall Day 1",
+      "displayFieldName": "product",
+      "value": "Day 1 Excessive Rainfall Potential Forecast",
+      "attributes": {
+        "objectid": 4,
+        "product": "Day 1 Excessive Rainfall Potential Forecast",
+        "valid_time": "12Z 12/29/26 - 12Z 12/30/26",
+        "outlook": "Moderate (At Least 40%)",
+        "dn": 3,
+        "issue_time": "2026-12-29 08:21:00",
+        "start_time": "2026-12-29 12:00:00",
+        "end_time": "2026-12-30 12:00:00",
+        "snippet": "12Z 12/29/26 - 12Z 12/30/26",
+        "idp_ingestdate": 1798534093000,
+        "idp_filedate": 1798534085000,
+        "idp_source": "94e2909",
+        "shape": "Polygon",
+        "st_area(shape)": 46321769373.578827,
+        "st_perimeter(shape)": 1144820.1248423408
+      }
+    },
+    {
+      "layerId": 1,
+      "layerName": "Excessive Rainfall Day 2",
+      "displayFieldName": "product",
+      "value": "Day 2 Excessive Rainfall Potential Forecast",
+      "attributes": {
+        "objectid": 2,
+        "product": "Day 2 Excessive Rainfall Potential Forecast",
+        "valid_time": "12Z 12/30/26 - 12Z 12/31/26",
+        "outlook": "Slight (At Least 15%)",
+        "dn": 2,
+        "issue_time": "2026-12-29 08:21:00",
+        "start_time": "2026-12-30 12:00:00",
+        "end_time": "2026-12-31 12:00:00",
+        "snippet": "12Z 12/30/26 - 12Z 12/31/26",
+        "idp_ingestdate": 1798534094000,
+        "idp_filedate": 1798534085000,
+        "idp_source": "98e2909",
+        "shape": "Polygon",
+        "st_area(shape)": 214937156568.7771,
+        "st_perimeter(shape)": 6312239.8517746395
+      }
+    },
+    {
+      "layerId": 2,
+      "layerName": "Excessive Rainfall Day 3",
+      "displayFieldName": "product",
+      "value": "Day 3 Excessive Rainfall Potential Forecast",
+      "attributes": {
+        "objectid": 2,
+        "product": "Day 3 Excessive Rainfall Potential Forecast",
+        "valid_time": "12Z 12/31/26 - 12Z 01/01/27",
+        "outlook": "Slight (At Least 15%)",
+        "dn": 2,
+        "issue_time": "2026-12-29 08:21:00",
+        "start_time": "2026-12-31 12:00:00",
+        "end_time": "2027-01-01 12:00:00",
+        "snippet": "12Z 12/31/26 - 12Z 01/01/27",
+        "idp_ingestdate": 1798534094000,
+        "idp_filedate": 1798534085000,
+        "idp_source": "99e2909",
+        "shape": "Polygon",
+        "st_area(shape)": 289325038481.64209,
+        "st_perimeter(shape)": 6697041.1345773488
+      }
+    },
+    {
+      "layerId": 3,
+      "layerName": "Excessive Rainfall Day 4",
+      "displayFieldName": "product",
+      "value": "Day 4 Excessive Rainfall Potential Forecast",
+      "attributes": {
+        "objectid": 2,
+        "product": "Day 4 Excessive Rainfall Potential Forecast",
+        "valid_time": "12Z 01/01/27 - 12Z 01/02/27",
+        "outlook": "Slight (At Least 15%)",
+        "dn": 2,
+        "issue_time": "2026-12-29 08:21:00",
+        "start_time": "2027-01-01 12:00:00",
+        "end_time": "2027-01-02 12:00:00",
+        "snippet": "12Z 01/01/27 - 12Z 01/02/27",
+        "idp_ingestdate": 1798533174000,
+        "idp_filedate": 1798533165000,
+        "idp_source": "d42909",
+        "shape": "Polygon",
+        "st_area(shape)": 605715056321.53857,
+        "st_perimeter(shape)": 7319686.7137872176
+      }
+    }
+  ]
+}

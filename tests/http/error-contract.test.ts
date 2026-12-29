@@ -687,7 +687,10 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
       }
       // KBFI is the fixture station nearest the step-3 coordinates.
       if (url === `${API}/stations/KBFI/observations/latest`) {
-        return jsonResponse(observationResponse);
+        return jsonResponse({
+          ...observationResponse,
+          properties: { ...observationResponse.properties, timestamp: new Date().toISOString() },
+        });
       }
       if (url === `${API}/products/types/AFD/locations/SEW`) {
         return jsonResponse({ '@graph': [{ id: 'afd-sew-1' }] });
@@ -1399,6 +1402,7 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
           'ZFP',
           'SPS',
           'FWF',
+          'SRF',
           'CWF',
           'NSH',
           'GLF',
@@ -1408,6 +1412,8 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
           'TWO',
           'TCP',
           'TCD',
+          'CLI',
+          'TAF',
         ],
       });
       expect(discussion?.required).toEqual(['office']);
@@ -1550,8 +1556,27 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
           field: 'office',
           pattern: OFFICE_INPUT_PATTERN,
           minLength: 1,
-          served: ['sew', ' SEW ', 'Sew', 'PR', 'pq1', 'AER'],
-          refused: ['S.W', 'KSEW', 'S', '   '],
+          served: [
+            'sew',
+            ' SEW ',
+            'Sew',
+            'PR',
+            'pq1',
+            'AER',
+            'KSEW',
+            'KSEA',
+            'K1V4',
+            'PAFA',
+            'NSTU',
+          ],
+          refused: ['S.W', 'KSEWX', 'S', '   '],
+        },
+        {
+          tool: 'nws_get_office_discussion',
+          field: 'issued_before',
+          pattern: DATE_TIME_INPUT_PATTERN,
+          served: times,
+          refused: timesRefused,
         },
         {
           tool: 'nws_get_zone_forecast',
@@ -1641,6 +1666,12 @@ describe('HTTP JSON-RPC error contracts', { timeout: 30_000 }, () => {
         JsonRpcErrorCode.NotFound,
       ],
       ['nws_get_office_discussion', { office: 'S.W' }, 'no_products', JsonRpcErrorCode.NotFound],
+      [
+        'nws_get_office_discussion',
+        { office: 'SEW', issued_before: '2026-10-15T12:00Z' },
+        'invalid_timestamp',
+        JsonRpcErrorCode.ValidationError,
+      ],
       ['nws_get_zone_forecast', { zone_id: 'WA-315' }, 'zone_not_found', JsonRpcErrorCode.NotFound],
       [
         'nws_get_alert',
@@ -1728,7 +1759,11 @@ describe('declared error severities (issue #43)', () => {
         rate_limited: 'warning',
       },
       nws_search_storm_reports: { out_of_scope: 'notice', unknown_event_type: 'notice' },
-      nws_get_office_discussion: { no_products: 'notice', unknown_section: 'notice' },
+      nws_get_office_discussion: {
+        no_products: 'notice',
+        unknown_section: 'notice',
+        invalid_timestamp: 'notice',
+      },
       nws_get_zone_forecast: {
         zone_not_found: 'notice',
         zone_forecast_unavailable: 'warning',
@@ -1737,6 +1772,7 @@ describe('declared error severities (issue #43)', () => {
       // No contract: failures here are baseline faults and keep error.
       nws_list_alert_types: {},
       nws_get_alert_counts: {},
+      nws_get_point_outlooks: {},
     });
   });
 });

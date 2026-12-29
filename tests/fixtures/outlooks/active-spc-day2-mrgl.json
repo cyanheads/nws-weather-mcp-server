@@ -1,0 +1,73 @@
+{
+  "results": [
+    {
+      "layerId": 9,
+      "layerName": "Day 2 Categorical Outlook",
+      "displayFieldName": "valid",
+      "value": "202612301200",
+      "attributes": {
+        "objectid": 2,
+        "dn": 3,
+        "valid": "202612301200",
+        "expire": "202612311200",
+        "idp_source": "day2otlk_20261229_0700_cat",
+        "idp_filedate": 1798523723000,
+        "idp_ingestdate": 1798523737000,
+        "shape": "Polygon",
+        "st_area(shape)": 20328223812.895481,
+        "st_perimeter(shape)": 592051.78161975788,
+        "issue": "202612290536",
+        "label": "MRGL",
+        "label2": "Marginal Risk",
+        "stroke": "#005500",
+        "fill": "#66A366"
+      }
+    },
+    {
+      "layerId": 11,
+      "layerName": "Day 2 Probabilistic Tornado Outlook",
+      "displayFieldName": "valid",
+      "value": "202612301200",
+      "attributes": {
+        "objectid": 1,
+        "dn": 2,
+        "valid": "202612301200",
+        "expire": "202612311200",
+        "idp_source": "day2otlk_20261229_0700_torn",
+        "idp_filedate": 1798523723000,
+        "idp_ingestdate": 1798523729000,
+        "shape": "Polygon",
+        "st_area(shape)": 20785903701.933773,
+        "st_perimeter(shape)": 592517.90918438614,
+        "issue": "202612290536",
+        "label": "0.02",
+        "label2": "2% Tornado Risk",
+        "stroke": "#1A731D",
+        "fill": "#79BA7A"
+      }
+    },
+    {
+      "layerId": 15,
+      "layerName": "Day 2 Probabilistic Wind Outlook",
+      "displayFieldName": "valid",
+      "value": "202612301200",
+      "attributes": {
+        "objectid": 1,
+        "dn": 5,
+        "valid": "202612301200",
+        "expire": "202612311200",
+        "idp_source": "day2otlk_20261229_0700_wind",
+        "idp_filedate": 1798523723000,
+        "idp_ingestdate": 1798523735000,
+        "shape": "Polygon",
+        "st_area(shape)": 21488330205.576618,
+        "st_perimeter(shape)": 609137.04927314364,
+        "issue": "202612290536",
+        "label": "0.05",
+        "label2": "5% Wind Risk",
+        "stroke": "#8B4726",
+        "fill": "#C5A392"
+      }
+    }
+  ]
+}

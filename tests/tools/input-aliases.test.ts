@@ -14,12 +14,14 @@ import { getAlertTool } from '@/mcp-server/tools/definitions/get-alert.tool.js';
 import { getForecastTool } from '@/mcp-server/tools/definitions/get-forecast.tool.js';
 import { getObservationHistoryTool } from '@/mcp-server/tools/definitions/get-observation-history.tool.js';
 import { getObservationsTool } from '@/mcp-server/tools/definitions/get-observations.tool.js';
+import { getPointOutlooksTool } from '@/mcp-server/tools/definitions/get-point-outlooks.tool.js';
 import { getRiverForecastTool } from '@/mcp-server/tools/definitions/get-river-forecast.tool.js';
 import { getZoneForecastTool } from '@/mcp-server/tools/definitions/get-zone-forecast.tool.js';
 import { searchAlertsTool } from '@/mcp-server/tools/definitions/search-alerts.tool.js';
 import { searchStormReportsTool } from '@/mcp-server/tools/definitions/search-storm-reports.tool.js';
 import { initNwpsService } from '@/services/nwps/nwps-service.js';
 import { initNwsService } from '@/services/nws/nws-service.js';
+import { initOutlookService } from '@/services/outlooks/outlook-service.js';
 import { initStormReportService } from '@/services/storm-reports/storm-report-service.js';
 
 const mockFetch = vi.fn<(input: string | URL | Request) => Promise<Response>>();
@@ -47,6 +49,7 @@ const CALLS = [
     getForecastTool,
     getObservationsTool,
     findStationsTool,
+    getPointOutlooksTool,
     getRiverForecastTool,
     searchStormReportsTool,
   ].map(
@@ -86,6 +89,7 @@ beforeEach(() => {
   mockFetch.mockImplementation(async () => new Response('{}', { status: 404 }));
   initNwsService();
   initNwpsService();
+  initOutlookService();
   initStormReportService();
 });
 

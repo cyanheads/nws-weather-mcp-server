@@ -1,0 +1,48 @@
+{
+  "results": [
+    {
+      "layerId": 0,
+      "layerName": "CPC 8-14 Day Temperature Outlook",
+      "displayFieldName": "fcst_date",
+      "value": "12/28/2026",
+      "attributes": {
+        "objectid": 14,
+        "fcst_date": 1798416000000,
+        "start_date": 1799107200000,
+        "end_date": 1799625600000,
+        "prob": 50,
+        "cat": "Above",
+        "inpoly_fid": null,
+        "smopgnflag": null,
+        "idp_ingestdate": 1798488929000,
+        "idp_filedate": 1798488913000,
+        "shape": "Polygon",
+        "idp_source": "814temp_latest",
+        "st_area(shape)": 2724956381723.6045,
+        "st_perimeter(shape)": 18475088.801333942
+      }
+    },
+    {
+      "layerId": 1,
+      "layerName": "CPC 8-14 Day Precipitation Outlook",
+      "displayFieldName": "fcst_date",
+      "value": "12/28/2026",
+      "attributes": {
+        "objectid": 12,
+        "fcst_date": 1798416000000,
+        "start_date": 1799107200000,
+        "end_date": 1799625600000,
+        "prob": 40,
+        "cat": "Above",
+        "inpoly_fid": null,
+        "smopgnflag": null,
+        "idp_ingestdate": 1798488931000,
+        "idp_filedate": 1798488913000,
+        "shape": "Polygon",
+        "idp_source": "814prcp_latest",
+        "st_area(shape)": 1331647336745.8125,
+        "st_perimeter(shape)": 11108144.794189749
+      }
+    }
+  ]
+}

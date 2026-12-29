@@ -1,0 +1,50 @@
+{
+  "results": [
+    {
+      "layerId": 17,
+      "layerName": "Day 3 Categorical Outlook",
+      "displayFieldName": "valid",
+      "value": "202612311200",
+      "attributes": {
+        "objectid": 2,
+        "dn": 3,
+        "valid": "202612311200",
+        "expire": "202701011200",
+        "idp_source": "day3otlk_20261229_0830_cat",
+        "idp_filedate": 1798532720000,
+        "idp_ingestdate": 1798532736000,
+        "shape": "Polygon",
+        "st_area(shape)": 52041698723.752914,
+        "st_perimeter(shape)": 1503927.4848424301,
+        "issue": "202612290822",
+        "label": "MRGL",
+        "label2": "Marginal Risk",
+        "stroke": "#005500",
+        "fill": "#66A366"
+      }
+    },
+    {
+      "layerId": 19,
+      "layerName": "Day 3 Probabilistic Outlook",
+      "displayFieldName": "valid",
+      "value": "202612311200",
+      "attributes": {
+        "objectid": 1,
+        "dn": 5,
+        "valid": "202612311200",
+        "expire": "202701011200",
+        "idp_source": "day3otlk_20261229_0830_prob",
+        "idp_filedate": 1798532720000,
+        "idp_ingestdate": 1798532743000,
+        "shape": "Polygon",
+        "st_area(shape)": 52041698723.752907,
+        "st_perimeter(shape)": 1503927.4848424296,
+        "issue": "202612290822",
+        "label": "0.05",
+        "label2": "5% Any Severe Risk",
+        "stroke": "#8B4726",
+        "fill": "#C5A392"
+      }
+    }
+  ]
+}

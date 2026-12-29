@@ -1,0 +1,251 @@
+{
+  "results": [
+    {
+      "layerId": 0,
+      "layerName": "Lead 1",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 12,
+        "fcst_date": 1797465600000,
+        "valid_seas": "JFM 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515741000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead1_JFM_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 915624414317.40869,
+        "st_perimeter(shape)": 9443092.0916294623
+      }
+    },
+    {
+      "layerId": 1,
+      "layerName": "Lead 2",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 12,
+        "fcst_date": 1797465600000,
+        "valid_seas": "FMA 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515716000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead2_FMA_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 833777046055.5376,
+        "st_perimeter(shape)": 8937084.2080645487
+      }
+    },
+    {
+      "layerId": 2,
+      "layerName": "Lead 3",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 9,
+        "fcst_date": 1797465600000,
+        "valid_seas": "MAM 2027",
+        "prob": 40,
+        "cat": "Above",
+        "idp_ingestdate": 1797515765000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead3_MAM_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 906326584232.26929,
+        "st_perimeter(shape)": 9390718.9918052796
+      }
+    },
+    {
+      "layerId": 3,
+      "layerName": "Lead 4",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 8,
+        "fcst_date": 1797465600000,
+        "valid_seas": "AMJ 2027",
+        "prob": 40,
+        "cat": "Above",
+        "idp_ingestdate": 1797515789000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead4_AMJ_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 1530444153435.4392,
+        "st_perimeter(shape)": 10803749.121606784
+      }
+    },
+    {
+      "layerId": 4,
+      "layerName": "Lead 5",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 9,
+        "fcst_date": 1797465600000,
+        "valid_seas": "MJJ 2027",
+        "prob": 40,
+        "cat": "Above",
+        "idp_ingestdate": 1797515732000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead5_MJJ_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 7257364071842.5586,
+        "st_perimeter(shape)": 47450253.860289358
+      }
+    },
+    {
+      "layerId": 5,
+      "layerName": "Lead 6",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 13,
+        "fcst_date": 1797465600000,
+        "valid_seas": "JJA 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515806000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead6_JJA_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 3141244402804.3203,
+        "st_perimeter(shape)": 19503157.186161116
+      }
+    },
+    {
+      "layerId": 6,
+      "layerName": "Lead 7",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 11,
+        "fcst_date": 1797465600000,
+        "valid_seas": "JAS 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515724000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead7_JAS_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 4097098628944.749,
+        "st_perimeter(shape)": 14974047.409168174
+      }
+    },
+    {
+      "layerId": 7,
+      "layerName": "Lead 8",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 12,
+        "fcst_date": 1797465600000,
+        "valid_seas": "ASO 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515708000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead8_ASO_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 4775119770852.4551,
+        "st_perimeter(shape)": 26423804.777861483
+      }
+    },
+    {
+      "layerId": 8,
+      "layerName": "Lead 9",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 11,
+        "fcst_date": 1797465600000,
+        "valid_seas": "SON 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515700000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead9_SON_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 7354230958383.9014,
+        "st_perimeter(shape)": 42757381.24909427
+      }
+    },
+    {
+      "layerId": 9,
+      "layerName": "Lead 10",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 12,
+        "fcst_date": 1797465600000,
+        "valid_seas": "OND 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515748000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead10_OND_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 7786944482382.6836,
+        "st_perimeter(shape)": 43167352.467469007
+      }
+    },
+    {
+      "layerId": 10,
+      "layerName": "Lead 11",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 6,
+        "fcst_date": 1797465600000,
+        "valid_seas": "NDJ 2027-2028",
+        "prob": 33,
+        "cat": "Above",
+        "idp_ingestdate": 1797515773000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead11_NDJ_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 4461084867318.5713,
+        "st_perimeter(shape)": 30981800.464604493
+      }
+    },
+    {
+      "layerId": 11,
+      "layerName": "Lead 12",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 2,
+        "fcst_date": 1797465600000,
+        "valid_seas": "DJF 2027-2028",
+        "prob": 33,
+        "cat": "EC",
+        "idp_ingestdate": 1797515757000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead12_DJF_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 7291023317081.3213,
+        "st_perimeter(shape)": 36049139.365174323
+      }
+    },
+    {
+      "layerId": 12,
+      "layerName": "Lead 13",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 2,
+        "fcst_date": 1797465600000,
+        "valid_seas": "JFM 2028",
+        "prob": 33,
+        "cat": "EC",
+        "idp_ingestdate": 1797515798000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead13_JFM_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 7843545879311.7832,
+        "st_perimeter(shape)": 40177730.877110116
+      }
+    }
+  ]
+}

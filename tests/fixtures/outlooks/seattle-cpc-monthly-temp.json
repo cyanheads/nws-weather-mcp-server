@@ -1,0 +1,23 @@
+{
+  "results": [
+    {
+      "layerId": 0,
+      "layerName": "Monthly Temperature Outlook",
+      "displayFieldName": "fcst_date",
+      "value": "12/17/2026",
+      "attributes": {
+        "objectid": 9,
+        "fcst_date": 1797465600000,
+        "valid_seas": "Jan 2027",
+        "prob": 50,
+        "cat": "Above",
+        "idp_ingestdate": 1797515781000,
+        "idp_filedate": 1797515127000,
+        "idp_source": "lead14_Jan_temp",
+        "shape": "Polygon",
+        "st_area(shape)": 780312987662.93945,
+        "st_perimeter(shape)": 9692693.0716656744
+      }
+    }
+  ]
+}

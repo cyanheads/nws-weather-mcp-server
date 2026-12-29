@@ -544,7 +544,7 @@ describe('no caller-facing surface says marine zones "have none" (issue #86)', (
     vi.resetModules();
     const definitions = Object.values(await import('@/mcp-server/tools/definitions/index.js'));
 
-    expect(definitions).toHaveLength(12);
+    expect(definitions).toHaveLength(13);
     for (const definition of definitions) {
       const advertised = JSON.stringify({
         description: definition.description,

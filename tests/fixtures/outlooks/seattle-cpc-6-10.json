@@ -1,0 +1,48 @@
+{
+  "results": [
+    {
+      "layerId": 0,
+      "layerName": "CPC 6-10 Day Temperature Outlook",
+      "displayFieldName": "fcst_date",
+      "value": "12/28/2026",
+      "attributes": {
+        "objectid": 16,
+        "fcst_date": 1798416000000,
+        "start_date": 1798934400000,
+        "end_date": 1799280000000,
+        "prob": 50,
+        "cat": "Above",
+        "inpoly_fid": null,
+        "smopgnflag": null,
+        "idp_ingestdate": 1798488934000,
+        "idp_filedate": 1798488915000,
+        "shape": "Polygon",
+        "idp_source": "610temp_latest",
+        "st_area(shape)": 1999265298803.4863,
+        "st_perimeter(shape)": 14099265.261608535
+      }
+    },
+    {
+      "layerId": 1,
+      "layerName": "CPC 6-10 Day Precipitation Outlook",
+      "displayFieldName": "fcst_date",
+      "value": "12/28/2026",
+      "attributes": {
+        "objectid": 15,
+        "fcst_date": 1798416000000,
+        "start_date": 1798934400000,
+        "end_date": 1799280000000,
+        "prob": 40,
+        "cat": "Above",
+        "inpoly_fid": null,
+        "smopgnflag": null,
+        "idp_ingestdate": 1798488920000,
+        "idp_filedate": 1798488914000,
+        "shape": "Polygon",
+        "idp_source": "610prcp_latest",
+        "st_area(shape)": 3813300196732.0283,
+        "st_perimeter(shape)": 41017568.423271395
+      }
+    }
+  ]
+}

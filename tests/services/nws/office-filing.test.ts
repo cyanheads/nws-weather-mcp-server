@@ -164,4 +164,58 @@ describe('getOfficeDiscussion on an empty product list', () => {
       );
     });
   });
+
+  describe('Surf Zone Forecasts (SRF, issue #126)', () => {
+    const SRF_HINT =
+      'Retry with product_type "CWF" for coastal marine forecasts or "AFD" for this office\'s forecast discussion, or call nws_search_alerts for active rip current statements and coastal hazards.';
+
+    it.each(['SEW', 'BOU', 'AFC'])(
+      'cites coastal/seasonal issuance for valid WFO %s',
+      async (office) => {
+        const { message, hint, paths } = await fail(office, 'SRF');
+        expect(message).toBe(
+          `Office "${office}" has no SRF (Surf Zone Forecast) on file — only coastal Weather Forecast Offices issue one, and many do so only during beach season.`,
+        );
+        expect(hint).toBe(SRF_HINT);
+        expect(paths).toEqual([`/products/types/SRF/locations/${office}`, `/offices/${office}`]);
+      },
+    );
+
+    it('treats American Samoa as a valid office for SRF without probing /offices', async () => {
+      const { message, hint, paths } = await fail('PPG', 'SRF');
+      expect(message).toContain('Office "PPG" has no SRF');
+      expect(hint).toBe(SRF_HINT);
+      expect(paths).toEqual(['/products/types/SRF/locations/PPG']);
+    });
+
+    it('still probes /offices and calls ZZZ an unknown office on SRF', async () => {
+      const { message, paths } = await fail('ZZZ', 'SRF');
+      expect(message).toContain('Verify the 3-letter WFO code');
+      expect(paths).toEqual(['/products/types/SRF/locations/ZZZ', '/offices/ZZZ']);
+    });
+
+    it.each(['AER', 'ALU'])('uses Anchorage grid wording for %s on SRF', async (office) => {
+      const { message, paths } = await fail(office, 'SRF');
+      expect(message).toContain("Anchorage's forecast grids");
+      expect(paths).toEqual([`/products/types/SRF/locations/${office}`]);
+    });
+  });
+
+  describe('station products (CLI and TAF, issue #126)', () => {
+    it.each([
+      ['CLI', 'ZZZ', '/products/types/CLI/locations/ZZZ'],
+      ['CLI', 'KZZZ', '/products/types/CLI/locations/ZZZ'],
+      ['TAF', 'ZZZ', '/products/types/TAF/locations/ZZZ'],
+      ['TAF', 'KZZZ', '/products/types/TAF/locations/ZZZ'],
+    ])(
+      'never probes /offices or /locations for an empty %s list under %s',
+      async (type, code, listPath) => {
+        const { message, hint, paths } = await fail(code, type);
+        expect(message).toContain(type);
+        expect(message).not.toMatch(/WFO/);
+        expect(hint).toContain('nws_find_stations');
+        expect(paths).toEqual([listPath]);
+      },
+    );
+  });
 });

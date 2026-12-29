@@ -125,6 +125,14 @@ export function officeNotFiled(office: string, productType: string): McpError {
       'Retry with product_type "AFD" for this office\'s forecast discussion. For a fire zone from an alert, use the office in that alert\'s "office" field with product_type "FWF". For fire weather alerts, call nws_search_alerts with the fire zone code as zone.',
     );
   }
+  if (productType === 'SRF') {
+    return noProducts(
+      office,
+      productType,
+      `Office "${office}" has no SRF (Surf Zone Forecast) on file — only coastal Weather Forecast Offices issue one, and many do so only during beach season.`,
+      'Retry with product_type "CWF" for coastal marine forecasts or "AFD" for this office\'s forecast discussion, or call nws_search_alerts for active rip current statements and coastal hazards.',
+    );
+  }
   // AFD and ZFP are routine; an empty list means the office files them under another code.
   return noProducts(
     office,

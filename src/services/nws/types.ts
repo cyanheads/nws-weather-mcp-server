@@ -53,9 +53,10 @@ export interface GridlessMarinePoint {
 }
 
 /**
- * A land point NWS resolves but serves no forecast grid for (e.g. interior points
- * of the Northern Mariana Islands zones MPZ005–MPZ007). NWS answers `/points` with
- * HTTP 200, `type: "land"`, and every grid field null; only the forecast zone is real.
+ * A land point NWS resolves but serves no forecast grid for (e.g. American Samoa
+ * zones ASZ001–ASZ004 and northern Northern Mariana Islands zones MPZ005–MPZ007).
+ * NWS answers `/points` with HTTP 200, `type: "land"`, and every grid field null;
+ * only the forecast zone is real.
  */
 export interface GridlessLandPoint {
   /** Public forecast zone code, e.g. `MPZ006`. */

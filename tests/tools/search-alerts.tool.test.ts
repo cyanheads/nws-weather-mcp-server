@@ -9,15 +9,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { alertMarkdownLines, toAlertOutput } from '@/mcp-server/tools/alert-output.js';
 import { formatTimestamp } from '@/mcp-server/tools/format-utils.js';
 import type { MutableAlertGeometry } from '@/services/nws/interior-point.js';
-import type { AlertSearchResult } from '@/services/nws/nws-service.js';
+import type { AlertSearchResult, AlertTypeLookup } from '@/services/nws/nws-service.js';
+import { alertTypesCatalogResponse } from '../fixtures/nws-responses.js';
 
 const mockSearchAlerts = vi.fn<() => Promise<AlertSearchResult>>();
 const mockSearchAlertWindow = vi.fn<() => Promise<AlertSearchResult>>();
+const mockListAlertTypes = vi.fn<() => Promise<readonly string[]>>();
+const mockLookUpAlertTypes = vi.fn<() => Promise<AlertTypeLookup>>();
 
 vi.mock('@/services/nws/nws-service.js', () => ({
   getNwsService: () => ({
     searchAlerts: mockSearchAlerts,
     searchAlertWindow: mockSearchAlertWindow,
+    listAlertTypes: mockListAlertTypes,
+    lookUpAlertTypes: mockLookUpAlertTypes,
   }),
 }));
 
@@ -97,6 +102,10 @@ describe('nws_search_alerts', () => {
   beforeEach(() => {
     mockSearchAlerts.mockReset();
     mockSearchAlertWindow.mockReset();
+    mockListAlertTypes.mockReset().mockResolvedValue(alertTypesCatalogResponse.eventTypes);
+    mockLookUpAlertTypes
+      .mockReset()
+      .mockResolvedValue({ status: 'read', types: alertTypesCatalogResponse.eventTypes });
   });
 
   it('parses input with area filter', () => {
@@ -235,7 +244,7 @@ describe('nws_search_alerts', () => {
         event: ['tornado'],
         status: 'Actual',
       }),
-      ctx,
+      expect.anything(),
     );
   });
 

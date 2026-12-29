@@ -35,6 +35,11 @@ const START = '2026-12-14T00:00:00Z';
  */
 const ZONE_RECORDS: Record<string, readonly string[]> = {
   CAZ288: ['fire'],
+  FLC023: ['county'],
+  FLC086: ['county'],
+  FLZ522: ['fire', 'public'],
+  GAC185: ['county'],
+  GMZ850: ['coastal'],
   LMZ740: ['coastal'],
   NDZ040: ['fire', 'public'],
   PZZ131: ['coastal'],
@@ -54,12 +59,25 @@ const uncheckedNotice = (...codes: string[]) =>
   codes.length === 1
     ? `Zone code ${codes[0]} could not be checked against the NWS zone list, and NWS gives no sign when it has no zone with a code: if no alert here covers it, that may mean a wrong code, not an all-clear. Search again in a few seconds to check it.`
     : `Zone codes ${codes.join(', ')} could not be checked against the NWS zone list, and NWS gives no sign when it has no zone with a code: if no alert here covers one of them, that may mean a wrong code, not an all-clear. Search again in a few seconds to check them.`;
-/** What an empty search by land forecast or fire zone codes alone leaves out. */
-const COUNTY_GAP =
-  'That does not cover alerts issued by county, such as a Flood Warning, which a forecast or fire zone code misses: search the county code as well (county in the nws_get_forecast location or in an nws_find_stations row).';
-/** The same gap beside alerts the search did return. */
-const COUNTY_GAP_BESIDE =
-  'Alerts issued by county, such as a Flood Warning, are not among these: search the county code as well.';
+/** What a first-page search naming land forecast or fire zone codes says of county alerts. */
+const countyGapFor = (
+  codes: readonly string[],
+  options: { empty?: boolean; sameStateCounty?: boolean } = {},
+) => {
+  const { empty = false, sameStateCounty = false } = options;
+  const list =
+    codes.length <= 10
+      ? codes.join(', ')
+      : `${codes.slice(0, 5).join(', ')}, and ${codes.length - 5} more forecast or fire zone codes`;
+  const verb = codes.length === 1 ? 'does' : 'do';
+  const target = sameStateCounty
+    ? `${codes.length === 1 ? 'its' : "each zone's"} county code as well if it is not already in zones`
+    : `${codes.length === 1 ? 'its county code' : 'their county codes'} as well`;
+  const sources = empty
+    ? ' (county in the nws_get_forecast location or in an nws_find_stations row)'
+    : '';
+  return `${list} ${verb} not cover alerts issued by county, such as a Flood Warning: search ${target}${sources}.`;
+};
 const ACTIVE_GUIDANCE =
   'Try a broader area, remove severity or event filters, or use nws_list_alert_types to verify event names.';
 const WINDOW_GUIDANCE =
@@ -82,9 +100,9 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 /** An alert message naming `zones` as the zones it affects. */
-function alertFor(id: string, zones: readonly string[], minute = 0) {
+function alertFor(id: string, zones: readonly string[], minute = 0, event = 'Gale Warning') {
   const sent = new Date(Date.parse(START) + (60 - minute) * 60_000).toISOString();
-  const { properties } = alertMessageFeature(id, sent, 'Gale Warning', 'Alert');
+  const { properties } = alertMessageFeature(id, sent, event, 'Alert');
   return {
     properties: {
       ...properties,
@@ -110,31 +128,39 @@ function zoneList(url: URL): Response {
 
 /**
  * Answer as NWS does: both alert endpoints return the messages that affect a listed
- * zone, each once, and ignore a code they do not know. Returns the requested URLs.
+ * zone, each once, and ignore a code they do not know. Windowed `/alerts` also filters
+ * by exact comma-joined `event` names. Returns the requested URLs.
  */
 function serveNws(
   messages: readonly ReturnType<typeof alertFor>[] = [],
   zones: (url: URL, init?: RequestInit) => Response | Promise<Response> = zoneList,
+  alertTypes: (url: URL, init?: RequestInit) => Response | Promise<Response> = () =>
+    jsonResponse(alertTypesCatalogResponse),
 ): URL[] {
   const requests: URL[] = [];
   mockFetch.mockImplementation(async (input, init) => {
     const url = new URL(String(input));
     requests.push(url);
     if (url.pathname === '/zones') return zones(url, init);
-    if (url.pathname === '/alerts/types') return jsonResponse(alertTypesCatalogResponse);
+    if (url.pathname === '/alerts/types') return alertTypes(url, init);
     if (url.pathname !== '/alerts' && url.pathname !== '/alerts/active') {
       throw new Error(`Unexpected fetch: ${url}`);
     }
     const zoneScope = url.searchParams.get('zone')?.split(',');
     const areaScope = url.searchParams.get('area')?.split(',');
+    const eventScope =
+      url.pathname === '/alerts' ? url.searchParams.get('event')?.split(',') : undefined;
     const limit = Number(url.searchParams.get('limit') ?? messages.length);
-    const matched = messages.filter(({ properties }) =>
-      properties.affectedZones
-        .map((zone) => zone.slice(-6))
-        .some(
-          (code) =>
-            (zoneScope?.includes(code) ?? true) && (areaScope?.includes(code.slice(0, 2)) ?? true),
-        ),
+    const matched = messages.filter(
+      ({ properties }) =>
+        (eventScope === undefined || eventScope.includes(properties.event)) &&
+        properties.affectedZones
+          .map((zone) => zone.slice(-6))
+          .some(
+            (code) =>
+              (zoneScope?.includes(code) ?? true) &&
+              (areaScope?.includes(code.slice(0, 2)) ?? true),
+          ),
     );
     return jsonResponse({ features: matched.slice(0, limit) });
   });
@@ -199,7 +225,9 @@ describe('a zone search that returns nothing (issue #98)', () => {
     'keeps the no-match notice for %s, a zone NWS has a record of',
     async (zone) => {
       serveNws();
-      const gap = ['CAZ288', 'NDZ040', 'WAZ315'].includes(zone) ? `${COUNTY_GAP} ` : '';
+      const gap = ['CAZ288', 'FLZ522', 'NDZ040', 'WAZ315'].includes(zone)
+        ? `${countyGapFor([zone], { empty: true })} `
+        : '';
 
       const active = await run({ zone, severity: ['Severe'] });
       const windowed = await run({ zone, start: START });
@@ -249,8 +277,8 @@ describe('a zone search that returns nothing (issue #98)', () => {
     const active = await run({ zone: 'WAZ999' });
     const windowed = await run({ zone: 'WAZ999', start: START });
 
-    const activeNotice = `${uncheckedNotice('WAZ999')} No active alerts were returned for: zone=WAZ999. ${COUNTY_GAP} ${ACTIVE_GUIDANCE}`;
-    const windowNotice = `${uncheckedNotice('WAZ999')} No alert messages were returned for: zone=WAZ999, start=${START}. ${COUNTY_GAP} ${WINDOW_GUIDANCE}`;
+    const activeNotice = `${uncheckedNotice('WAZ999')} No active alerts were returned for: zone=WAZ999. ${countyGapFor(['WAZ999'], { empty: true })} ${ACTIVE_GUIDANCE}`;
+    const windowNotice = `${uncheckedNotice('WAZ999')} No alert messages were returned for: zone=WAZ999, start=${START}. ${countyGapFor(['WAZ999'], { empty: true })} ${WINDOW_GUIDANCE}`;
     expect(active.result.isError).toBeFalsy();
     expect(active.data).toMatchObject({ alerts: [], totalCount: 0, notice: activeNotice });
     expect(windowed.data).toMatchObject({ alerts: [], notice: windowNotice });
@@ -286,12 +314,12 @@ describe('a zone search that returns nothing (issue #98)', () => {
     [
       'an unknown code',
       'WAZ999',
-      `${unknownNotice('WAZ999')} No NWS alert event type matches event=zzz. Use nws_list_alert_types to find valid event names.`,
+      `${unknownNotice('WAZ999')} No NWS alert event type matches "zzz". Use nws_list_alert_types to find valid event names.`,
     ],
     [
       'a known code',
       'CAZ288',
-      'No NWS alert event type matches event=zzz, so no message can match. Use nws_list_alert_types to find valid event names.',
+      'No NWS alert event type matches "zzz", so no message can match. Use nws_list_alert_types to find valid event names.',
     ],
   ])('checks %s on a windowed search whose event matches no type', async (_label, zone, notice) => {
     const requests = serveNws();
@@ -304,31 +332,38 @@ describe('a zone search that returns nothing (issue #98)', () => {
   });
 });
 
-describe('alerts issued by county, which a forecast or fire zone code misses (issue #108)', () => {
+describe('alerts issued by county, which a forecast or fire zone code misses (issues #108, #119)', () => {
   const MODES = [
     ['active', {}, `No active alerts matched`, ACTIVE_GUIDANCE],
     ['windowed', { start: START }, `No alert messages matched`, WINDOW_GUIDANCE],
   ] as const;
 
   it.each(MODES)(
-    'an empty %s search of land forecast and fire zones says so on both surfaces, with no extra request',
+    'an empty %s search of land forecast and fire zones names only those land codes on both surfaces, with no extra request',
     async (_mode, window, _lead, guidance) => {
       const requests = serveNws();
 
       const { data, text } = await run({ zones: ['waz315', 'CAZ288', 'PZZ131'], ...window });
 
-      expect(data.notice).toContain(`. ${COUNTY_GAP} ${guidance}`);
+      expect(data.notice).toContain(
+        `. ${countyGapFor(['WAZ315', 'CAZ288'], { empty: true })} ${guidance}`,
+      );
       expect(text).toContain(`> ${data.notice}`);
       expect(requests).toHaveLength(2);
     },
   );
 
   it.each(MODES)(
-    'an empty %s search says nothing of counties when one was searched, or no land zone was',
+    'an empty %s search says nothing of counties when no land forecast or fire zone was searched',
     async (_mode, window, lead, guidance) => {
       serveNws();
 
-      for (const zones of [['WAZ315', 'WAC033'], ['WAC033'], ['PZZ131', 'PZZ800', 'LMZ740']]) {
+      for (const zones of [
+        ['WAC033'],
+        ['PZZ131', 'GMZ850'],
+        ['PZZ131', 'WAC033'],
+        ['PZZ131', 'PZZ800', 'LMZ740'],
+      ]) {
         const { data } = await run({ zones, ...window });
         expect(data.notice).toMatch(new RegExp(`^${lead}: zones=${zones.join(', ')}`));
         expect(data.notice).toContain(guidance);
@@ -338,7 +373,19 @@ describe('alerts issued by county, which a forecast or fire zone code misses (is
   );
 
   it.each(MODES)(
-    'an empty %s search judges the gap on the codes NWS has a zone for',
+    'an empty %s search names land zones with the same-state qualifier when paired with a known same-state county',
+    async (_mode, window) => {
+      serveNws();
+
+      const { data } = await run({ zones: ['WAZ315', 'WAC033'], ...window });
+      expect(data.notice).toContain(
+        countyGapFor(['WAZ315'], { empty: true, sameStateCounty: true }),
+      );
+    },
+  );
+
+  it.each(MODES)(
+    'an empty %s search excludes confirmed unknown land and county codes',
     async (_mode, window, lead) => {
       serveNws();
 
@@ -346,49 +393,60 @@ describe('alerts issued by county, which a forecast or fire zone code misses (is
       expect(landUnknown.data.notice).toContain(`${lead}: zones=PZZ131`);
       expect(landUnknown.data.notice).not.toContain('issued by county');
 
+      const mixedUnknown = await run({ zones: ['WAZ999', 'FLZ522'], ...window });
+      expect(mixedUnknown.data.notice).toContain(`${lead}: zones=FLZ522`);
+      expect(mixedUnknown.data.notice).toContain(countyGapFor(['FLZ522'], { empty: true }));
+      expect(mixedUnknown.data.notice).not.toContain('WAZ999, FLZ522');
+
       const countyUnknown = await run({ zones: ['WAC999', 'WAZ315'], ...window });
       expect(countyUnknown.data.notice).toContain(`${lead}: zones=WAZ315`);
-      expect(countyUnknown.data.notice).toContain(COUNTY_GAP);
+      expect(countyUnknown.data.notice).toContain(countyGapFor(['WAZ315'], { empty: true }));
+      expect(countyUnknown.data.notice).not.toContain('if it is not already in zones');
     },
   );
 
   it.each(MODES)(
-    'an empty %s search judges a county code by its state, since it covers no zone of another',
+    'an empty %s search scopes the qualifier to same-state counties and names every land zone',
     async (_mode, window) => {
       serveNws();
 
       const otherState = await run({ zones: ['WAC033', 'CAZ288'], ...window });
-      expect(otherState.data.notice).toContain(COUNTY_GAP);
+      expect(otherState.data.notice).toContain(countyGapFor(['CAZ288'], { empty: true }));
+      expect(otherState.data.notice).not.toContain('if it is not already in zones');
 
-      const oneUncovered = await run({ zones: ['WAC033', 'WAZ315', 'CAZ288'], ...window });
-      expect(oneUncovered.data.notice).toContain(COUNTY_GAP);
+      const oneSameState = await run({ zones: ['WAC033', 'WAZ315', 'CAZ288'], ...window });
+      expect(oneSameState.data.notice).toContain(
+        countyGapFor(['WAZ315', 'CAZ288'], { empty: true, sameStateCounty: true }),
+      );
     },
   );
 
   it.each(MODES)(
-    'a %s search that returned an alert says on both surfaces that county alerts are not among them',
+    'a %s search that returned an alert names only the land Z codes on both surfaces',
     async (_mode, window) => {
       serveNws([alertFor('urn:test:1', ['WAZ315'])]);
 
       const single = await run({ zone: 'WAZ315', ...window });
       expect(single.data.alerts).toHaveLength(1);
-      expect(single.data.notice).toBe(COUNTY_GAP_BESIDE);
-      expect(single.text).toContain(COUNTY_GAP_BESIDE);
+      expect(single.data.notice).toBe(countyGapFor(['WAZ315']));
+      expect(single.text).toContain(countyGapFor(['WAZ315']));
 
-      const otherState = await run({ zones: ['WAZ315', 'NDZ040', 'WAC033'], ...window });
-      expect(otherState.data.notice).toContain(COUNTY_GAP_BESIDE);
+      const mixed = await run({ zones: ['WAZ315', 'NDZ040', 'WAC033'], ...window });
+      expect(mixed.data.notice).toContain(
+        countyGapFor(['WAZ315', 'NDZ040'], { sameStateCounty: true }),
+      );
     },
   );
 
   it.each(MODES)(
-    'a %s search that returned an alert says nothing of counties when the state has one searched, no land zone was, or no zone was',
+    'a %s search that returned an alert says nothing of counties when no land Z code was searched',
     async (_mode, window) => {
       serveNws([alertFor('urn:test:1', ['WAZ315', 'PZZ131', 'WAC033'])]);
 
       for (const scope of [
-        { zones: ['WAZ315', 'WAC033'] },
         { zone: 'WAC033' },
         { zone: 'PZZ131' },
+        { zones: ['PZZ131', 'WAC033'] },
         { zones: ['WAZ999', 'PZZ131'] },
         { area: 'WA' },
       ]) {
@@ -396,6 +454,10 @@ describe('alerts issued by county, which a forecast or fire zone code misses (is
         expect(data.alerts).toHaveLength(1);
         expect(data.notice ?? '').not.toContain('issued by county');
       }
+
+      const sameStatePair = await run({ zones: ['WAZ315', 'WAC033'], ...window });
+      expect(sameStatePair.data.alerts).toHaveLength(1);
+      expect(sameStatePair.data.notice).toBe(countyGapFor(['WAZ315'], { sameStateCounty: true }));
     },
   );
 
@@ -403,7 +465,7 @@ describe('alerts issued by county, which a forecast or fire zone code misses (is
     serveNws([alertFor('urn:test:1', ['WAZ315'], 1), alertFor('urn:test:2', ['WAZ315'], 2)]);
 
     const first = await run({ zone: 'WAZ315', limit: 1, ...window });
-    expect(first.data.notice).toContain(`${COUNTY_GAP_BESIDE} Returning 1`);
+    expect(first.data.notice).toContain(`${countyGapFor(['WAZ315'])} Returning 1`);
 
     const second = await run({ cursor: first.data.nextCursor });
     expect(second.data.notice ?? '').not.toContain('issued by county');
@@ -662,7 +724,7 @@ describe('a search of several areas or zones (issue #105)', () => {
       });
 
       expect(data.alerts).toHaveLength(1);
-      expect(data.notice).toBe(`${unknownNotice('WAZ999', 'WAZ998')} ${COUNTY_GAP_BESIDE}`);
+      expect(data.notice).toBe(`${unknownNotice('WAZ999', 'WAZ998')} ${countyGapFor(['NDZ040'])}`);
       expect(text).toContain(`> ${data.notice}`);
       expect(paths(requests)).toEqual([path, '/zones']);
       expect(requests[1]!.searchParams.get('id')).toBe('WAZ999,NDZ040,WAZ998');
@@ -670,14 +732,17 @@ describe('a search of several areas or zones (issue #105)', () => {
   );
 
   it.each(MODES)(
-    'adds no notice on an %s search whose unnamed zones are all real',
+    'adds no unknown-zone notice on an %s search whose unnamed zones are all real (and names land Z codes beside counties)',
     async (_mode, window) => {
       serveNws([alertFor('urn:test:gale', ['PZZ131'])]);
 
-      const { data } = await run({ zones: ['PZZ131', 'WAZ315', 'WAC033'], ...window });
+      const marineAndCounty = await run({ zones: ['PZZ131', 'PZZ135', 'WAC033'], ...window });
+      expect(marineAndCounty.data.alerts).toHaveLength(1);
+      expect(marineAndCounty.data).not.toHaveProperty('notice');
 
-      expect(data.alerts).toHaveLength(1);
-      expect(data).not.toHaveProperty('notice');
+      const withLandZone = await run({ zones: ['PZZ131', 'WAZ315', 'WAC033'], ...window });
+      expect(withLandZone.data.alerts).toHaveLength(1);
+      expect(withLandZone.data.notice).toBe(countyGapFor(['WAZ315'], { sameStateCounty: true }));
     },
   );
 
@@ -689,7 +754,9 @@ describe('a search of several areas or zones (issue #105)', () => {
       const { data } = await run({ zones: ['PZZ131', 'PZZ135', 'WAZ999'], ...window });
 
       expect(data.alerts).toHaveLength(1);
-      expect(data.notice).toBe(`${uncheckedNotice('PZZ135', 'WAZ999')} ${COUNTY_GAP_BESIDE}`);
+      expect(data.notice).toBe(
+        `${uncheckedNotice('PZZ135', 'WAZ999')} ${countyGapFor(['WAZ999'])}`,
+      );
     },
   );
 
@@ -708,7 +775,7 @@ describe('a search of several areas or zones (issue #105)', () => {
 
       expect(data.alerts).toHaveLength(1);
       expect(data.notice).toBe(
-        `Zone codes MEC009, WAZ999 could not be checked against the NWS zone list, and NWS gives no sign when it has no zone with a code: if no alert here covers one of them, that may mean a wrong code, not an all-clear. An alert that covers a county can name only the forecast zones in it. Search again in a few seconds to check them. ${COUNTY_GAP_BESIDE}`,
+        `Zone codes MEC009, WAZ999 could not be checked against the NWS zone list, and NWS gives no sign when it has no zone with a code: if no alert here covers one of them, that may mean a wrong code, not an all-clear. An alert that covers a county can name only the forecast zones in it. Search again in a few seconds to check them. ${countyGapFor(['WAZ999'])}`,
       );
       expect(text).toContain(`> ${data.notice}`);
     },
@@ -762,8 +829,8 @@ describe('a search of several areas or zones (issue #105)', () => {
       'no code could be checked',
       ['PZZ131', 'WAZ999'],
       () => jsonResponse({}),
-      `${uncheckedNotice('PZZ131', 'WAZ999')} No active alerts were returned for: zones=PZZ131, WAZ999. ${COUNTY_GAP} ${ACTIVE_GUIDANCE}`,
-      `${uncheckedNotice('PZZ131', 'WAZ999')} No alert messages were returned for: zones=PZZ131, WAZ999, start=${START}. ${COUNTY_GAP} ${WINDOW_GUIDANCE}`,
+      `${uncheckedNotice('PZZ131', 'WAZ999')} No active alerts were returned for: zones=PZZ131, WAZ999. ${countyGapFor(['WAZ999'], { empty: true })} ${ACTIVE_GUIDANCE}`,
+      `${uncheckedNotice('PZZ131', 'WAZ999')} No alert messages were returned for: zones=PZZ131, WAZ999, start=${START}. ${countyGapFor(['WAZ999'], { empty: true })} ${WINDOW_GUIDANCE}`,
     ],
   ] as const)(
     'says what is true of each code when nothing came back and %s',
@@ -966,5 +1033,529 @@ describe('a search of several areas or zones (issue #105)', () => {
       expect(url.searchParams.get(param)?.split(',')).toEqual(codes.slice(0, 400));
     }
     expect(over.data?.reason).toBe('invalid_arguments');
+  });
+});
+
+describe('county alert notice on mixed forecast zones and counties (issue #119)', () => {
+  const MODES = [
+    ['active', {}, '/alerts/active'],
+    ['windowed', { start: START }, '/alerts'],
+  ] as const;
+
+  it.each(MODES)(
+    'names FLZ522 with same-state qualifier when paired with unrelated same-state county FLC086 (%s, non-empty and empty)',
+    async (_mode, window, path) => {
+      const nonEmptyReq = serveNws([alertFor('urn:test:freeze', ['FLZ522'], 0, 'Freeze Watch')]);
+      const nonEmpty = await run({ zones: ['FLZ522', 'FLC086'], ...window });
+
+      expect(nonEmpty.data.alerts).toHaveLength(1);
+      expect(nonEmpty.data.notice).toContain('FLZ522 does not cover alerts issued by county');
+      expect(nonEmpty.data.notice).toContain('if it is not already in zones');
+      expect(nonEmpty.text).toContain('FLZ522 does not cover alerts issued by county');
+      expect(paths(nonEmptyReq)).toEqual([path, '/zones']);
+
+      const emptyReq = serveNws();
+      const empty = await run({ zones: ['FLZ522', 'FLC086'], ...window });
+      expect(empty.data.alerts).toHaveLength(0);
+      expect(empty.data.notice).toContain('FLZ522 does not cover alerts issued by county');
+      expect(empty.data.notice).toContain('if it is not already in zones');
+      expect(paths(emptyReq)).toEqual([path, '/zones']);
+    },
+  );
+
+  it.each(MODES)(
+    'names FLZ522 without claiming county alerts are absent when paired with cross-state county GAC185 (%s)',
+    async (_mode, window) => {
+      serveNws([
+        alertFor('urn:test:freeze', ['FLZ522'], 0, 'Freeze Watch'),
+        alertFor('urn:test:flood', ['GAC185'], 1, 'Flood Warning'),
+      ]);
+
+      const nonEmpty = await run({ zones: ['FLZ522', 'GAC185'], ...window });
+      expect(nonEmpty.data.alerts).toHaveLength(2);
+      expect(nonEmpty.data.notice).toContain('FLZ522 does not cover alerts issued by county');
+      expect(nonEmpty.data.notice).not.toContain('not among these');
+      expect(nonEmpty.data.notice).not.toContain('if it is not already in zones');
+      expect(nonEmpty.text).toContain('FLZ522 does not cover alerts issued by county');
+    },
+  );
+
+  it.each(MODES)(
+    'names FLZ522 with same-state qualifier when paired with its own county FLC023 and sends 0 extra requests (%s)',
+    async (_mode, window, path) => {
+      const requests = serveNws([
+        alertFor('urn:test:freeze', ['FLZ522'], 0, 'Freeze Watch'),
+        alertFor('urn:test:flood', ['FLC023'], 1, 'Flood Warning'),
+      ]);
+
+      const { data } = await run({ zones: ['FLZ522', 'FLC023'], ...window });
+      expect(data.alerts).toHaveLength(2);
+      expect(data.notice).toContain('FLZ522 does not cover alerts issued by county');
+      expect(data.notice).toContain('if it is not already in zones');
+      expect(paths(requests)).toEqual([path]);
+    },
+  );
+
+  it.each(MODES)(
+    'caps named land zones at 10 verbatim and summarizes >10 as first 5 plus remainder count (%s)',
+    async (_mode, window) => {
+      const codes = Array.from({ length: 200 }, (_, i) => `FLZ${String(i + 1).padStart(3, '0')}`);
+      const allKnownZones = (url: URL) => {
+        const ids = url.searchParams.get('id')?.split(',') ?? [];
+        return jsonResponse({
+          type: 'FeatureCollection',
+          features: ids.map((id) => ({
+            type: 'Feature',
+            geometry: null,
+            properties: { '@type': 'wx:Zone', id, type: 'public', name: id, gridIdentifier: 'JAX' },
+          })),
+        });
+      };
+      serveNws([alertFor('urn:test:fl', ['FLZ001'])], allKnownZones);
+
+      const ten = await run({ zones: codes.slice(0, 10), ...window });
+      expect(ten.data.notice).toBe(countyGapFor(codes.slice(0, 10)));
+      expect(ten.data.notice).not.toContain('more forecast or fire zone codes');
+
+      const eleven = await run({ zones: codes.slice(0, 11), ...window });
+      expect(eleven.data.notice).toBe(countyGapFor(codes.slice(0, 11)));
+      expect(eleven.data.notice).not.toContain('FLZ006');
+
+      const fifty = await run({ zones: codes.slice(0, 50), ...window });
+      expect(fifty.data.notice).toBe(countyGapFor(codes.slice(0, 50)));
+      expect(fifty.data.notice).not.toContain('FLZ006');
+
+      const twoHundredWithCounty = await run({
+        zones: [...codes, 'FLC023'],
+        ...window,
+      });
+      expect(twoHundredWithCounty.data.notice).toBe(countyGapFor(codes, { sameStateCounty: true }));
+      expect(twoHundredWithCounty.data.notice).not.toContain('FLZ006');
+    },
+  );
+});
+
+describe('event term normalization, rewrites, and unmatched disclosure (issue #121)', () => {
+  const MODES = [
+    ['active', {}, '/alerts/active'],
+    ['windowed', { start: START }, '/alerts'],
+  ] as const;
+
+  const delayed = (delayMs: number, response: () => Response, signal?: AbortSignal | null) =>
+    new Promise<Response>((resolve, reject) => {
+      const timer = setTimeout(() => resolve(response()), delayMs);
+      signal?.addEventListener('abort', () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      });
+    });
+
+  it('collapses internal whitespace in event terms with 0 /alerts/types calls on active match and no rewrite notice', async () => {
+    const requests = serveNws([alertFor('urn:test:wsw', ['WAZ315'], 0, 'Winter Storm Warning')]);
+
+    const { data, text } = await run({ event: ['winter  storm   warning'] });
+
+    expect(data.alerts).toHaveLength(1);
+    expect(data.appliedFilters).toBe('event=winter storm warning');
+    expect(data.notice).toBeUndefined();
+    expect(text).toContain('**Filters:** `event=winter storm warning`');
+    expect(paths(requests)).toEqual(['/alerts/active']);
+  });
+
+  it('makes 0 /alerts/types requests on active search when every event term matches at least one alert', async () => {
+    const requests = serveNws([
+      alertFor('urn:test:wsw', ['WAZ315'], 0, 'Winter Storm Warning'),
+      alertFor('urn:test:flood', ['FLC023'], 1, 'Flood Warning'),
+    ]);
+
+    const { data } = await run({ event: ['Winter Storm Warning', 'Flood Warning'] });
+
+    expect(data.alerts).toHaveLength(2);
+    expect(data.notice).toBeUndefined();
+    expect(paths(requests)).toEqual(['/alerts/active']);
+  });
+
+  it.each(MODES)(
+    'rewrites plural Winter Storm Warnings without refetching active alerts and discloses in notice (%s)',
+    async (mode, window, path) => {
+      const requests = serveNws([alertFor('urn:test:wsw', ['WAZ315'], 0, 'Winter Storm Warning')]);
+
+      const { data, text } = await run({ event: ['Winter Storm Warnings'], ...window });
+
+      expect(data.alerts).toHaveLength(1);
+      expect(data.appliedFilters).toContain('event=Winter Storm Warning');
+      expect(data.notice).toContain('Winter Storm Warnings');
+      expect(data.notice).toContain('Winter Storm Warning');
+      expect(text).toContain(`> ${data.notice}`);
+      expect(paths(requests)).toEqual(
+        mode === 'active' ? [path, '/alerts/types'] : ['/alerts/types', path],
+      );
+    },
+  );
+
+  it.each([
+    ['Winter Storm Watches', 'Winter Storm Watch', 'Winter Storm Watch'],
+    ['Winter Weather Advisories', 'Winter Weather Advisory', 'Winter Weather Advisory'],
+    ['Cold Weather Advisories', 'Cold Weather Advisory', 'Cold Weather Advisory'],
+    ['Flash Flood Watches', 'Flash Flood Watch', 'Flash Flood Watch'],
+    ['Floods', 'Flood', 'Flood Warning'],
+    ['Freezes', 'Freeze', 'Freeze Warning'],
+    ['Avalanches', 'Avalanche', 'Avalanche Warning'],
+    ['Tornadoes', 'Tornado', 'Tornado Warning'],
+    ['Watches', 'Watch', 'Tornado Watch'],
+    ['Emergencies', 'Emergency', 'Local Area Emergency'],
+    ['Advisories', 'Advisory', 'Wind Advisory'],
+  ] as const)(
+    'rewrites plural "%s" to "%s" in both active and windowed modes',
+    async (input, expectedTerm, alertEvent) => {
+      const activeReq = serveNws([alertFor('urn:test:p', ['WAZ315'], 0, alertEvent)]);
+      const active = await run({ event: [input] });
+      expect(active.data.alerts).toHaveLength(1);
+      expect(active.data.appliedFilters).toBe(`event=${expectedTerm}`);
+      expect(active.data.notice).toContain(input);
+      expect(active.data.notice).toContain(expectedTerm);
+      expect(paths(activeReq)).toEqual(['/alerts/active', '/alerts/types']);
+
+      const windowReq = serveNws([alertFor('urn:test:p', ['WAZ315'], 0, alertEvent)]);
+      const windowed = await run({ event: [input], start: START });
+      expect(windowed.data.alerts).toHaveLength(1);
+      expect(windowed.data.appliedFilters).toBe(`event=${expectedTerm}, start=${START}`);
+      expect(windowed.data.notice).toContain(input);
+      expect(windowed.data.notice).toContain(expectedTerm);
+      expect(paths(windowReq)).toEqual(['/alerts/types', '/alerts']);
+    },
+  );
+
+  it.each([
+    ['Wind Chill Warning', 'Extreme Cold Warning'],
+    ['Wind Chill Warnings', 'Extreme Cold Warning'],
+    ['Wind Chill Watch', 'Extreme Cold Watch'],
+    ['Wind Chill Watches', 'Extreme Cold Watch'],
+    ['Wind Chill Advisory', 'Cold Weather Advisory'],
+    ['Wind Chill Advisories', 'Cold Weather Advisory'],
+    ['Excessive Heat Warning', 'Extreme Heat Warning'],
+    ['Excessive Heat Warnings', 'Extreme Heat Warning'],
+    ['Excessive Heat Watch', 'Extreme Heat Watch'],
+    ['Excessive Heat Watches', 'Extreme Heat Watch'],
+    ['Hard Freeze Warning', 'Freeze Warning'],
+    ['Hard Freeze Warnings', 'Freeze Warning'],
+    ['Hard Freeze Watch', 'Freeze Watch'],
+    ['Hard Freeze Watches', 'Freeze Watch'],
+  ] as const)(
+    'rewrites retired NWS name "%s" to "%s" in active and windowed modes',
+    async (retired, current) => {
+      const activeReq = serveNws([alertFor('urn:test:r', ['WAZ315'], 0, current)]);
+      const active = await run({ event: [retired] });
+      expect(active.data.alerts).toHaveLength(1);
+      expect(active.data.appliedFilters).toBe(`event=${current}`);
+      expect(active.data.notice).toContain(retired);
+      expect(active.data.notice).toContain(current);
+      expect(paths(activeReq)).toEqual(['/alerts/active', '/alerts/types']);
+
+      const windowReq = serveNws([alertFor('urn:test:r', ['WAZ315'], 0, current)]);
+      const windowed = await run({ event: [retired], start: START });
+      expect(windowed.data.alerts).toHaveLength(1);
+      expect(windowed.data.appliedFilters).toBe(`event=${current}, start=${START}`);
+      expect(windowed.data.notice).toContain(retired);
+      expect(windowed.data.notice).toContain(current);
+      expect(paths(windowReq)).toEqual(['/alerts/types', '/alerts']);
+    },
+  );
+
+  it.each([
+    ['Beach Hazards', 'Beach Hazards Statement'],
+    ['Hazardous Seas', 'Hazardous Seas Warning'],
+    ['Hazardous Materials', 'Hazardous Materials Warning'],
+    ['Lake Effect Snow Warning', 'Lake Effect Snow Warning'],
+  ] as const)(
+    'never rewrites direct-matching term "%s" in active or windowed mode',
+    async (term, alertEvent) => {
+      const activeReq = serveNws([alertFor('urn:test:d', ['WAZ315'], 0, alertEvent)]);
+      const active = await run({ event: [term] });
+      expect(active.data.alerts).toHaveLength(1);
+      expect(active.data.appliedFilters).toBe(`event=${term}`);
+      expect(active.data.notice).toBeUndefined();
+      expect(paths(activeReq)).toEqual(['/alerts/active']);
+
+      serveNws([alertFor('urn:test:d', ['WAZ315'], 0, alertEvent)]);
+      const windowed = await run({ event: [term], start: START });
+      expect(windowed.data.alerts).toHaveLength(1);
+      expect(windowed.data.appliedFilters).toBe(`event=${term}, start=${START}`);
+      expect(windowed.data.notice).toBeUndefined();
+    },
+  );
+
+  it.each(['gas', 'his', 'ties', 'ches', 'shes', 'ins', 'NotARealHazard'])(
+    'keeps false-positive probe "%s" unmatched without saying "No active alerts matched"',
+    async (probe) => {
+      const requests = serveNws([alertFor('urn:test:flood', ['WAZ315'], 0, 'Flood Warning')]);
+
+      const { data, text } = await run({ event: [probe] });
+
+      expect(data.alerts).toEqual([]);
+      expect(data.totalCount).toBe(0);
+      expect(data.notice).toContain(`"${probe}"`);
+      expect(data.notice).toContain('nws_list_alert_types');
+      expect(data.notice).not.toContain('No active alerts matched');
+      expect(text).toContain(`> ${data.notice}`);
+      expect(paths(requests)).toEqual(['/alerts/active', '/alerts/types']);
+    },
+  );
+
+  it('keeps "No active alerts matched" for a quiet valid event term', async () => {
+    const requests = serveNws();
+
+    const { data, text } = await run({ event: ['Tornado Warning'] });
+
+    expect(data.alerts).toEqual([]);
+    expect(data.totalCount).toBe(0);
+    expect(data.notice).toBe(`No active alerts matched: event=Tornado Warning. ${ACTIVE_GUIDANCE}`);
+    expect(text).toContain(`> ${data.notice}`);
+    expect(paths(requests)).toEqual(['/alerts/active', '/alerts/types']);
+  });
+
+  it.each(MODES)(
+    'names NotARealHazard alongside returned Flood Warning and excludes it from empty-page matched echo (%s)',
+    async (_mode, window) => {
+      serveNws([alertFor('urn:test:flood', ['WAZ315'], 0, 'Flood Warning')]);
+
+      const withAlerts = await run({
+        event: ['NotARealHazard', 'Flood Warning'],
+        ...window,
+      });
+      expect(withAlerts.data.alerts).toHaveLength(1);
+      expect(withAlerts.data.notice).toContain('"NotARealHazard"');
+      expect(withAlerts.data.notice).toContain('nws_list_alert_types');
+
+      serveNws();
+      const empty = await run({
+        event: ['NotARealHazard', 'Flood Warning'],
+        ...window,
+      });
+      expect(empty.data.alerts).toEqual([]);
+      expect(empty.data.appliedFilters).toContain('event=NotARealHazard, Flood Warning');
+      expect(empty.data.notice).toContain('"NotARealHazard"');
+      expect(empty.data.notice).toMatch(
+        /No (?:active alerts|alert messages) matched: event=Flood Warning/,
+      );
+      expect(empty.data.notice).not.toMatch(/matched:[^\n]*NotARealHazard/);
+    },
+  );
+
+  it.each([
+    ['an exhausted 500', () => jsonResponse(unexpectedProblem, 500)],
+    ['a 403', () => jsonResponse({}, 403)],
+    ['an HTML page', () => new Response('<!DOCTYPE html><html></html>')],
+    ['invalid JSON', () => new Response('{"eventTypes":[')],
+    ['empty eventTypes', () => jsonResponse({ eventTypes: [] })],
+    [
+      '8-second best-effort timeout',
+      (_url: URL, init?: RequestInit) => delayed(60_000, () => jsonResponse({}), init?.signal),
+    ],
+  ])(
+    'degrades active search to an unchecked-term notice when /alerts/types gets %s',
+    async (_label, typesHandler) => {
+      serveNws(
+        [alertFor('urn:test:flood', ['WAZ315'], 0, 'Flood Warning')],
+        zoneList,
+        typesHandler,
+      );
+
+      const empty = await run({ event: ['NotARealHazard'] });
+      expect(empty.result.isError).toBeFalsy();
+      expect(empty.data.alerts).toEqual([]);
+      expect(empty.data.totalCount).toBe(0);
+      expect(empty.data.notice).toContain('"NotARealHazard"');
+      expect(empty.data.notice).toContain('could not be checked');
+      expect(empty.data.notice).toContain(
+        'No active alerts were returned for: event=NotARealHazard.',
+      );
+      expect(empty.data.notice).not.toContain('No active alerts matched');
+      expect(empty.text).toContain(`> ${empty.data.notice}`);
+
+      const mixed = await run({ event: ['NotARealHazard', 'Flood Warning'] });
+      expect(mixed.result.isError).toBeFalsy();
+      expect(mixed.data.alerts).toHaveLength(1);
+      expect(mixed.data.notice).toContain('"NotARealHazard"');
+      expect(mixed.data.notice).not.toContain('"Flood Warning"');
+      expect(mixed.data.notice).toContain('could not be checked');
+    },
+  );
+
+  it('degrades active /alerts/types and /zones lookups inside one 55-second call deadline', async () => {
+    let activeAttempts = 0;
+    mockFetch.mockImplementation(async (input, init) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/alerts/active') {
+        activeAttempts += 1;
+        // Two 10s timeouts + 2s + 4s backoffs = 26s, then 9s third attempt = 35s;
+        // both 8s best-effort reads degrade well inside the shared 55s deadline.
+        return delayed(
+          activeAttempts < 3 ? 60_000 : 9_000,
+          () => jsonResponse({ features: [] }),
+          init?.signal,
+        );
+      }
+      if (pathname === '/alerts/types' || pathname === '/zones') {
+        return delayed(60_000, () => jsonResponse({}), init?.signal);
+      }
+      throw new Error(`Unexpected fetch: ${pathname}`);
+    });
+
+    vi.setSystemTime(new Date(NOW));
+    let settledAt: number | undefined;
+    const pending = runToolContract(searchAlertsTool, {
+      zone: 'WAZ999',
+      event: ['NotARealHazard'],
+    }).then((result) => {
+      settledAt = Date.now() - Date.parse(NOW);
+      return result;
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    const result = await pending;
+    const data = result.structuredContent as unknown as Data;
+
+    expect(settledAt).toBe(51_000);
+    expect(result.isError).toBeFalsy();
+    expect(data.alerts).toEqual([]);
+    expect(data.notice).toContain(uncheckedNotice('WAZ999'));
+    expect(data.notice).toContain('"NotARealHazard"');
+    expect(data.notice).toContain('could not be checked');
+    expect(data.notice).toContain(
+      'No active alerts were returned for: zone=WAZ999, event=NotARealHazard.',
+    );
+  });
+
+  it('propagates caller cancellation as RequestCancelled during active /alerts/types lookup', async () => {
+    const caller = new AbortController();
+    serveNws([], zoneList, (_url, init) => {
+      setTimeout(() => caller.abort(), 1_000);
+      return delayed(60_000, () => jsonResponse(alertTypesCatalogResponse), init?.signal);
+    });
+
+    const { result } = await run({ event: ['NotARealHazard'] }, caller.signal);
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.RequestCancelled },
+    });
+  });
+
+  it('still fails a windowed search when /alerts/types fails', async () => {
+    serveNws([], zoneList, () => jsonResponse(unexpectedProblem, 500));
+
+    const { result } = await run({ event: ['Winter Storm Warnings'], start: START });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.ServiceUnavailable },
+    });
+  });
+
+  it.each([
+    [
+      'rewritten plural on active',
+      { event: ['Winter Storm Warnings'] },
+      'event=Winter Storm Warning',
+      ['/alerts/active'],
+    ],
+    [
+      'mixed rewritten + valid on active',
+      { event: ['Winter Storm Warnings', 'Flood Warning'] },
+      'event=Winter Storm Warning, Flood Warning',
+      ['/alerts/active'],
+    ],
+    [
+      'mixed unmatched + valid on active',
+      { event: ['NotARealHazard', 'Flood Warning'] },
+      'event=NotARealHazard, Flood Warning',
+      ['/alerts/active'],
+    ],
+    [
+      'rewritten plural on windowed',
+      { event: ['Winter Storm Warnings'], start: START },
+      `event=Winter Storm Warning, start=${START}`,
+      ['/alerts/types', '/alerts'],
+    ],
+    [
+      'mixed unmatched + valid on windowed',
+      { event: ['NotARealHazard', 'Flood Warning'], start: START },
+      `event=NotARealHazard, Flood Warning, start=${START}`,
+      ['/alerts/types', '/alerts'],
+    ],
+  ])(
+    'continues %s with identical appliedFilters, matching page-2 alerts, and no repeated page-1 event notices',
+    async (_label, args, expectedFilters, expectedPage2Paths) => {
+      const messages = [
+        alertFor('urn:test:1', ['WAZ315'], 1, 'Winter Storm Warning'),
+        alertFor('urn:test:2', ['WAZ315'], 2, 'Winter Storm Warning'),
+        alertFor('urn:test:3', ['WAZ315'], 3, 'Flood Warning'),
+        alertFor('urn:test:4', ['WAZ315'], 4, 'Flood Warning'),
+      ];
+      const requests = serveNws(messages);
+
+      const first = await run({ ...args, limit: 1 });
+      expect(first.data.appliedFilters).toBe(expectedFilters);
+      expect(first.data.nextCursor).toEqual(expect.any(String));
+      expect(first.data.notice).toEqual(expect.any(String));
+
+      const page1RequestCount = requests.length;
+      const second = await run({ cursor: first.data.nextCursor });
+
+      expect(second.data.alerts).toHaveLength(1);
+      expect(second.data.appliedFilters).toBe(first.data.appliedFilters);
+      expect(paths(requests.slice(page1RequestCount))).toEqual(expectedPage2Paths);
+      expect(second.data.notice ?? '').not.toContain('Winter Storm Warnings');
+      expect(second.data.notice ?? '').not.toContain('No NWS alert event type matches');
+      expect(second.data.notice ?? '').not.toContain('NWS replaced');
+    },
+  );
+
+  it('deduplicates rewritten terms in appliedFilters and nextCursor while ignoring blank event terms', async () => {
+    serveNws([
+      alertFor('urn:test:1', ['WAZ315'], 1, 'Winter Storm Warning'),
+      alertFor('urn:test:2', ['WAZ315'], 2, 'Winter Storm Warning'),
+    ]);
+
+    const dedup = await run({
+      event: ['Winter Storm Warning', 'Winter Storm Warnings', '  '],
+      limit: 1,
+    });
+    expect(dedup.data.appliedFilters).toBe('event=Winter Storm Warning');
+    expect(dedup.data.notice).toContain('Winter Storm Warnings');
+
+    const page2 = await run({ cursor: dedup.data.nextCursor });
+    expect(page2.data.appliedFilters).toBe('event=Winter Storm Warning');
+
+    const blankRequests = serveNws();
+    const blankOnly = await run({ event: ['', '   '] });
+    expect(blankOnly.data.appliedFilters).toBe('national (no filters)');
+    expect(paths(blankRequests)).toEqual(['/alerts/active']);
+  });
+
+  it('omits county-gap notice when all event terms are confirmed unmatched, and keeps it when mixed with a valid term', async () => {
+    serveNws([alertFor('urn:test:flood', ['FLC023'], 0, 'Flood Warning')]);
+
+    const activeAllUnmatched = await run({ zone: 'FLZ522', event: ['NotARealHazard'] });
+    expect(activeAllUnmatched.data.notice).toContain('"NotARealHazard"');
+    expect(activeAllUnmatched.data.notice).not.toContain('issued by county');
+    expect(activeAllUnmatched.data.notice).not.toContain('No active alerts matched');
+
+    const windowAllUnmatched = await run({
+      zone: 'FLZ522',
+      event: ['NotARealHazard'],
+      start: START,
+    });
+    expect(windowAllUnmatched.data.notice).toContain('"NotARealHazard"');
+    expect(windowAllUnmatched.data.notice).not.toContain('issued by county');
+
+    const mixedActive = await run({
+      zones: ['FLZ522', 'FLC086'],
+      event: ['NotARealHazard', 'Flood Warning'],
+    });
+    expect(mixedActive.data.notice).toContain('"NotARealHazard"');
+    expect(mixedActive.data.notice).toContain(
+      countyGapFor(['FLZ522'], { empty: true, sameStateCounty: true }),
+    );
   });
 });

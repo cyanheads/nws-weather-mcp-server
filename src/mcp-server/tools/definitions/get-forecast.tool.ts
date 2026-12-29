@@ -165,7 +165,7 @@ export const getForecastTool = tool('nws_get_forecast', {
     {
       reason: 'no_forecast_grid',
       code: JsonRpcErrorCode.NotFound,
-      when: 'Coordinates are on land in a forecast zone NWS serves no forecast grid for (e.g., interior Northern Mariana Islands)',
+      when: 'Coordinates are on land in a forecast zone NWS serves no forecast grid for (e.g., American Samoa, northern Northern Mariana Islands, or an unmapped Pacific office)',
       recovery:
         'Use nws_search_alerts with zone set to the forecast zone code in the message for active hazards at this location; NWS publishes no point forecast here.',
       severity: 'notice',

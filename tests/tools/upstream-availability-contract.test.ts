@@ -412,10 +412,14 @@ describe('upstream availability contract', () => {
     });
 
     it('still serves stations and observations at a gridded marine point', async () => {
+      const freshObservation = {
+        ...observationResponse,
+        properties: { ...observationResponse.properties, timestamp: new Date().toISOString() },
+      };
       http.route(
         route(`${API}/points/46.2,-124.1`, griddedMarinePointsResponse),
         route(`${MARINE_GRID}/stations`, stationsResponse),
-        route(`${API}/stations/KSEA/observations/latest`, observationResponse),
+        route(`${API}/stations/KSEA/observations/latest`, freshObservation),
       );
 
       const stations = await runToolContract(tools.findStationsTool, {
@@ -481,6 +485,81 @@ describe('upstream availability contract', () => {
       });
       expect(entry?.recovery).toContain('nws_search_alerts');
       expect(entry?.recovery).toMatch(/zone/);
+    });
+
+    it('names PPG ZFP then alerts for American Samoa gridless land points (issue #122)', async () => {
+      const pagoPago = `${API}/points/-14.28,-170.7`;
+      http.route(
+        route(pagoPago, {
+          ...gridlessLandPointsResponse,
+          properties: {
+            ...gridlessLandPointsResponse.properties,
+            cwa: 'PPG',
+            forecastZone: `${API}/zones/forecast/ASZ001`,
+          },
+        }),
+      );
+
+      const { error, text } = errorOf(
+        await runToolContract(tools.getForecastTool, { latitude: -14.28, longitude: -170.7 }),
+      );
+      const hint =
+        'Call nws_get_office_discussion with sections ["ASZ001"] and office "PPG" with product_type "ZFP". For active hazards at this location, use nws_search_alerts with zone "ASZ001".';
+
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.data).toMatchObject({
+        reason: 'no_forecast_grid',
+        latitude: -14.28,
+        longitude: -170.7,
+        forecastZone: 'ASZ001',
+      });
+      expect(error.data?.recovery?.hint).toBe(hint);
+      expect(text).toContain('sections `["ASZ001"]` and office "PPG" with product_type "ZFP"');
+      expect(http.calls).toHaveLength(1);
+    });
+
+    it('turns a gridpoint InvalidOffice 404 (e.g., FMZ035 PQW) into no_forecast_grid', async () => {
+      const fais = `${API}/points/9.7631,140.5181`;
+      const forecastUrl = `${API}/gridpoints/PQW/225,205/forecast`;
+      http.route(
+        route(fais, {
+          properties: {
+            ...pointsResponse.properties,
+            cwa: 'PQW',
+            gridId: 'PQW',
+            gridX: 225,
+            gridY: 205,
+            forecast: forecastUrl,
+            forecastHourly: `${API}/gridpoints/PQW/225,205/forecast/hourly`,
+            forecastZone: `${API}/zones/forecast/FMZ035`,
+          },
+        }),
+        route(
+          forecastUrl,
+          {
+            type: 'https://api.weather.gov/problems/InvalidOffice',
+            title: 'Invalid Office',
+            status: 404,
+            detail: 'Office pqw does not exist',
+          },
+          404,
+        ),
+      );
+
+      const { error } = errorOf(
+        await runToolContract(tools.getForecastTool, { latitude: 9.7631, longitude: 140.5181 }),
+      );
+
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.data).toMatchObject({
+        reason: 'no_forecast_grid',
+        latitude: 9.7631,
+        longitude: 140.5181,
+        forecastZone: 'FMZ035',
+      });
+      expect(error.data?.recovery?.hint).toBe(
+        contractRecovery(tools.getForecastTool, 'no_forecast_grid'),
+      );
     });
 
     it('caches the gridless land point, so a repeat call makes no request', async () => {
@@ -1357,7 +1436,7 @@ describe('upstream availability contract', () => {
       );
 
       it.each([
-        { zone: 'PMZ001', grid: 'PQE', label: 'an office that files no ZFP' },
+        { zone: 'MPZ004', grid: 'GUM', label: 'MPZ004 omitted from GUM ZFP' },
         { zone: 'PRZ001', grid: undefined, label: 'no gridIdentifier' },
         { zone: 'PRZ001', grid: '', label: 'an empty gridIdentifier' },
         { zone: 'PRZ001', grid: 7, label: 'a gridIdentifier that is a number' },
@@ -1370,6 +1449,70 @@ describe('upstream availability contract', () => {
         expect(text).not.toContain('ZFP');
         expect(JSON.stringify(error)).not.toContain('S/U');
       });
+
+      it('omits ZFP for MPZ004 even when geometry is null (issue #122)', async () => {
+        const { error, text } = await failureOf('MPZ004', 404, {
+          ...landRecord('GUM'),
+          geometry: null,
+        });
+
+        expect(error.data).not.toHaveProperty('latitude');
+        expect(error.data?.recovery?.hint).toBe(
+          'Call nws_get_forecast with coordinates inside MPZ004 for its point forecast, which NWS usually serves.',
+        );
+        expect(text).not.toContain('ZFP');
+      });
+
+      it.each([404, 500] as const)(
+        'names PPG ZFP then alerts for ASZ001 (HTTP %i) and omits point forecast (issue #122)',
+        async (status) => {
+          const { error, text } = await failureOf('ASZ001', status, landRecord('PPG'));
+
+          expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+          expect(error.data).toMatchObject({
+            reason: 'zone_forecast_unavailable',
+            zoneId: 'ASZ001',
+            upstreamStatus: status,
+          });
+          expect(error.data).not.toHaveProperty('latitude');
+          expect(error.data).not.toHaveProperty('longitude');
+          expect(error.message).not.toContain('a point inside');
+          expect(error.data?.recovery?.hint).toBe(
+            `${zfpCall('ASZ001', '"PPG"')} For active hazards, use nws_search_alerts with zone "ASZ001".`,
+          );
+          expect(text).toContain('sections `["ASZ001"]` and office "PPG" with product_type "ZFP"');
+          expect(text).not.toContain('nws_get_forecast');
+        },
+      );
+
+      it.each([
+        ['MHZ002', 'PQE', false],
+        ['FMZ001', 'PQE', true],
+        ['PWZ001', 'PQW', false],
+        ['MPZ005', 'GUM', false],
+        ['MPZ006', 'GUM', true],
+        ['MPZ007', 'GUM', false],
+      ] as const)(
+        'names alerts alone for gridless no-ZFP zone %s (%s, nullGeom=%s) (issue #122)',
+        async (zone, grid, nullGeom) => {
+          const record = nullGeom ? { ...landRecord(grid), geometry: null } : landRecord(grid);
+          const { error, text } = await failureOf(zone, 404, record);
+
+          expect(error.data).toMatchObject({
+            reason: 'zone_forecast_unavailable',
+            zoneId: zone,
+            upstreamStatus: 404,
+          });
+          expect(error.data).not.toHaveProperty('latitude');
+          expect(error.data).not.toHaveProperty('longitude');
+          expect(error.message).not.toContain('a point inside');
+          expect(error.data?.recovery?.hint).toBe(
+            `Use nws_search_alerts with zone "${zone}" for active hazards in this zone.`,
+          );
+          expect(text).not.toContain('ZFP');
+          expect(text).not.toContain('nws_get_forecast');
+        },
+      );
 
       it('gives the ZFP call alone for a record with no usable geometry', async () => {
         const { error } = await failureOf('PRZ001', 404, { ...landRecord('SJU'), geometry: null });
@@ -1633,6 +1776,7 @@ describe('upstream availability contract', () => {
       expect(hint).toMatch(/open-ocean points/);
       expect(hint).toMatch(/move it toward the US coast/);
       expect(hint).toMatch(/on land.*later retry may succeed/);
+      expect(hint).toMatch(/nws_search_alerts.*point/);
       expect(text).toContain(`Recovery: ${hint}`);
       // Same budget as any 500: three attempts, 2 s then 4 s, and nothing extra.
       expect(http.calls.map((c) => c.request.url)).toEqual(Array(3).fill(pointsUrl));
@@ -1678,6 +1822,7 @@ describe('upstream availability contract', () => {
       expect(hint).toMatch(/region "AT"/);
       expect(hint).toMatch(/marine area or zone/);
       expect(hint).toMatch(/on land.*later retry may succeed/);
+      expect(hint).not.toMatch(/nws_search_alerts/);
       expect(text).toContain(`Recovery: ${hint}`);
       expect(http.calls).toHaveLength(3);
       expect(backoffDelays).toEqual([2000, 4000]);
@@ -1767,6 +1912,8 @@ describe('upstream availability contract', () => {
         route(pointsResponse.properties.observationStations, stationsResponse),
         route(`${API}/stations/KBFI`, stationInfoResponse),
         route(`${API}/stations/KBFI/observations/latest`, notFoundProblem, 404),
+        route(`${API}/stations/KSEA/observations/latest`, notFoundProblem, 404),
+        route(`${API}/stations/KPAE/observations/latest`, notFoundProblem, 404),
       );
       const hint = contractRecovery(tools.getObservationsTool, 'no_observations');
 

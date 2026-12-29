@@ -9,6 +9,7 @@ import {
   type ErrorFactoryOptions,
   McpError,
   notFound,
+  requestCancelled,
   serializationError,
   serviceUnavailable,
   validationError,
@@ -23,6 +24,7 @@ import {
   requestJson,
   type UpstreamApi,
 } from '@/services/upstream/json-request.js';
+import { eventTerms, matchesEventTerms } from './alert-events.js';
 import {
   type ForecastGrid,
   gridLayerSchema,
@@ -32,6 +34,7 @@ import {
   readPeriodLayers,
 } from './grid-layers.js';
 import { interiorPoint, parseAlertGeometry } from './interior-point.js';
+import { hasRawMetarTemperature, STALE_THRESHOLD_MS } from './metar-temperature.js';
 import {
   anchorageGridNotFiled,
   isAnchorageGrid,
@@ -42,6 +45,12 @@ import {
 } from './office-products.js';
 import { isOutlookProductType, outlookNotFiled } from './outlook-products.js';
 import { latestUgcExpiry, partitionProduct, partMatches } from './product-sections.js';
+import {
+  detectTafCollision,
+  isStationProductType,
+  resolveStationCode,
+  stationNotFiled,
+} from './station-products.js';
 import type {
   AffectedZone,
   Alert,
@@ -59,6 +68,8 @@ import type {
 } from './types.js';
 import { ALERT_HAZARD_KEYS } from './types.js';
 import {
+  gridlessLandForecastHint,
+  hasLandForecastGrid,
   isMarineProductType,
   landForecastHint,
   type MarineZone,
@@ -162,6 +173,7 @@ const POINTS_NOT_FOUND =
  * kinds usually have their text forecast in a marine product (`zone-products.ts`).
  */
 const MARINE_FORECAST_NOT_SUPPORTED = 'MarineForecastNotSupported';
+const INVALID_OFFICE = 'InvalidOffice';
 
 /** Zone record `properties.type` values that mark a marine forecast zone; land zones are `public`. */
 const MARINE_ZONE_TYPES: ReadonlySet<unknown> = new Set(['coastal', 'offshore']);
@@ -380,7 +392,12 @@ function nwsFetch(
  * The baseline ServiceUnavailable and its `data` (status, url, retryAttempts) stay;
  * every other failure passes through.
  */
-function explainPointServerError(error: unknown, request: string, seaAdvice: string): unknown {
+function explainPointServerError(
+  error: unknown,
+  request: string,
+  seaAdvice: string,
+  landAdvice = 'For a point on land, NWS is failing and a later retry may succeed.',
+): unknown {
   if (!(error instanceof McpError) || error.data?.status !== 500) return error;
   const attempts = error.data.retryAttempts;
   const tail = typeof attempts === 'number' ? ` (failed after ${attempts} attempts)` : '';
@@ -389,7 +406,7 @@ function explainPointServerError(error: unknown, request: string, seaAdvice: str
     {
       ...error.data,
       recovery: {
-        hint: `NWS answers some open-ocean points outside its marine zones with HTTP 500 on every request. ${seaAdvice} For a point on land, NWS is failing and a later retry may succeed.`,
+        hint: `NWS answers some open-ocean points outside its marine zones with HTTP 500 on every request. ${seaAdvice} ${landAdvice}`,
       },
     },
     { cause: error },
@@ -499,6 +516,7 @@ async function resolvePoints(
       error,
       `point (${tLat}, ${tLon})`,
       'For a point at sea, move it toward the US coast.',
+      'For a point on land, NWS is failing and a later retry may succeed, or it may be a remote Pacific island without a forecast grid (e.g., Majuro) where nws_search_alerts with point still works.',
     );
   });
 
@@ -884,17 +902,6 @@ function setAlertFilterParams(url: URL, params: AlertFilters): void {
   if (params.message_type) url.searchParams.set('message_type', params.message_type.toLowerCase());
 }
 
-/** Event search terms lowercased, blanks dropped. */
-function eventTerms(terms: readonly string[] | undefined): string[] {
-  return (terms ?? []).map((term) => term.trim().toLowerCase()).filter((term) => term.length > 0);
-}
-
-/** Whether an event name contains any of the lowercased `terms`, case-insensitively. */
-function matchesEventTerms(event: string, terms: readonly string[]): boolean {
-  const normalized = event.toLowerCase();
-  return terms.some((term) => normalized.includes(term));
-}
-
 const cloudLayerSchema = z.object({
   base: nwsValueSchema.nullish(),
   amount: z.string().nullish(),
@@ -1117,6 +1124,14 @@ const stationCollectionSchema = z.object({
   features: z.array(stationFeatureSchema),
 });
 
+const pagedStationCollectionSchema = stationCollectionSchema.extend({
+  pagination: z
+    .object({
+      next: z.string().nullish(),
+    })
+    .nullish(),
+});
+
 /** Nearest first; a station with no distance sorts last. */
 function byDistance(
   a: { readonly distance: number | null },
@@ -1127,15 +1142,8 @@ function byDistance(
   return a.distance - b.distance;
 }
 
-/** Parse station features from observation stations response. */
-function parseStations(data: unknown, url: string): Station[] {
-  const { features } = parsePayload(
-    stationCollectionSchema,
-    data,
-    'NWS observation stations response is unusable.',
-    url,
-  );
-
+/** Map schema-validated station features to domain Station records. */
+function mapStationFeatures(features: readonly z.infer<typeof stationFeatureSchema>[]): Station[] {
   return features.map((f) => {
     const p = f.properties;
     return {
@@ -1148,6 +1156,17 @@ function parseStations(data: unknown, url: string): Station[] {
       coordinates: parseStationCoordinates(f.geometry),
     };
   });
+}
+
+/** Parse station features from observation stations response. */
+function parseStations(data: unknown, url: string): Station[] {
+  const { features } = parsePayload(
+    stationCollectionSchema,
+    data,
+    'NWS observation stations response is unusable.',
+    url,
+  );
+  return mapStationFeatures(features);
 }
 
 // ---------------------------------------------------------------------------
@@ -1182,6 +1201,12 @@ export interface ForecastGridLayers extends PeriodLayerFlags {
 
 export interface AlertSearchResult {
   readonly alerts: readonly Alert[];
+  /**
+   * Deduplicated alerts from the `/alerts/active` fetch before local `event` filtering,
+   * so first-page event resolution can re-filter in memory after a rewrite without a
+   * second `/alerts/active` request. Present only on an active search with `event`.
+   */
+  readonly unfilteredAlerts?: readonly Alert[] | undefined;
 }
 
 /**
@@ -1236,8 +1261,37 @@ export type ZoneLookup =
   /** The list did not arrive in time or was unusable, which says nothing about any code. */
   | { readonly status: 'unread' };
 
+/** A nearer station passed over during coordinate observation resolution (issue #123). */
+export type PassedOverStation =
+  | {
+      readonly distanceKm: number | null;
+      readonly reason: 'no_observations' | 'unreadable_timestamp' | 'no_temperature' | 'unreadable';
+      readonly stationId: string;
+    }
+  | {
+      readonly ageHours: number;
+      readonly distanceKm: number | null;
+      readonly reason: 'stale';
+      readonly stationId: string;
+    };
+
+/** Timestamps when a 2-hour history check supplied an earlier temperature-bearing report. */
+export interface EarlierReportInfo {
+  readonly latestTimestamp: string;
+  readonly selectedTimestamp: string;
+}
+
+/** What NWS's `/alerts/types` catalog says when checked on a best-effort active search. */
+export type AlertTypeLookup =
+  { readonly status: 'read'; readonly types: readonly string[] } | { readonly status: 'unread' };
 export interface ObservationResult {
+  /** True when an empty Alaska grid cell fell back to Alaska airport stations. */
+  readonly alaskaFallback: boolean;
+  /** Set when a fresh temperature-less station used a strictly older report within 2 hours. */
+  readonly earlierReport?: EarlierReportInfo;
   readonly observation: Observation;
+  /** Nearer stations passed over before the serving station qualified; omitted when Station 1 served. */
+  readonly passedOver?: readonly PassedOverStation[];
   /**
    * Great-circle km from the requested point to the station, to 0.1 km as `findStations`
    * rounds it: present only when the station was resolved from coordinates, absent when
@@ -1266,6 +1320,8 @@ export interface StationResult {
 }
 
 export interface FindStationsResult {
+  /** True when an empty Alaska grid cell fell back to Alaska airport stations. */
+  readonly alaskaFallback: boolean;
   /**
    * Every observation station the NWS grid cell reports, sorted nearest-first.
    * The upstream endpoint returns the collection in one response, so windowing
@@ -1276,7 +1332,15 @@ export interface FindStationsResult {
 }
 
 const productListSchema = z.object({
-  '@graph': z.array(z.object({ id: z.string().min(1) })).nullish(),
+  '@graph': z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        issuanceTime: z.string().optional(),
+        issuingOffice: z.string().optional(),
+      }),
+    )
+    .nullish(),
 });
 
 /**
@@ -1324,7 +1388,28 @@ const textProductSchema = z.object({
   wmoCollectiveId: z.string(),
 });
 
-export type OfficeDiscussionResult = Readonly<z.infer<typeof textProductSchema>>;
+/** Exclusive upper bound on product issuance time, parsed by the caller. */
+export interface IssuedBeforeBound {
+  readonly epochMs: number;
+  /** Canonical ISO 8601 form for error messages. */
+  readonly text: string;
+}
+
+/** Count and oldest timestamp of candidate products strictly older than the returned one. */
+export interface OlderProductsSummary {
+  readonly count: number;
+  readonly oldestIssuanceTime: string;
+}
+
+export type OfficeDiscussionResult = Readonly<z.infer<typeof textProductSchema>> & {
+  /** Present when strictly older candidate products remain on file. */
+  readonly olderProducts?: OlderProductsSummary;
+  /**
+   * Present on a 3-letter `TAF` call whose product list mixes CONUS (`K*`) and Alaska
+   * (`PA*`) issuing offices: the two 4-character ICAO codes sharing that 3-letter code.
+   */
+  readonly tafCollision?: readonly [string, string];
+};
 
 /** An office NWS lists fire weather zones under. */
 export interface FireZoneOffice {
@@ -1394,6 +1479,13 @@ export interface ZoneForecastResult {
   readonly zoneId: string;
 }
 
+const ALASKA_STATIONS_URL = `${BASE_URL}/stations?state=AK&limit=500`;
+const ALASKA_STATIONS_CACHE_KEY = 'nws/stations/AK';
+const ALASKA_STATIONS_CACHE_MAX_BYTES = 1024 * 1024;
+const ALASKA_STATIONS_MAX_PAGES = 20;
+const ALASKA_AIRPORT_ID_PATTERN = /^P[A-Z]{3}$/;
+const MAX_COORDINATE_STATIONS = 5;
+
 export class NwsService {
   /** Instance-scoped /points metadata cache. Grid cells are geography, not tenant-scoped. */
   private readonly pointsCache = new BoundedCache<PointsMetadata>({
@@ -1409,6 +1501,14 @@ export class NwsService {
     maxBytes: CACHE_MAX_BYTES,
     maxEntries: CACHE_MAX_ENTRIES,
     ttlMs: POINTS_CACHE_TTL_MS,
+  });
+
+  /** Instance-scoped Alaska airport stations for empty AER/ALU grid fallbacks (issue #120). */
+  private readonly alaskaStationsCache = new BoundedCache<readonly Station[]>({
+    name: 'nws-alaska-stations',
+    maxBytes: ALASKA_STATIONS_CACHE_MAX_BYTES,
+    maxEntries: 1,
+    ttlMs: (stations) => (stations.length > 0 ? POINTS_CACHE_TTL_MS : 0),
   });
 
   /**
@@ -1466,24 +1566,38 @@ export class NwsService {
         `offshore marine zone ${points.forecastZone}, beyond the NWS forecast grid`,
       );
     }
-    if (points.kind === 'gridless_land') {
-      throw notFound(
+    const noForecastGrid = () => {
+      const hint = gridlessLandForecastHint(points.forecastZone);
+      return notFound(
         `Coordinates (${truncateCoord(lat)}, ${truncateCoord(lon)}) are in forecast zone ${points.forecastZone}, but NWS serves no forecast grid there and publishes no point forecast for them.`,
         {
           latitude: lat,
           longitude: lon,
           forecastZone: points.forecastZone,
+          ...(hint && { recovery: { hint } }),
           reason: 'no_forecast_grid',
         },
+        hint ? { literals: [sectionsArgument(points.forecastZone)] } : undefined,
       );
+    };
+    if (points.kind === 'gridless_land') {
+      throw noForecastGrid();
     }
 
     const url = hourly ? points.forecastHourlyUrl : points.forecastUrl;
     ctx.log.info('Fetching forecast', { url, hourly });
-    const data = await nwsFetch(url, ctx, MAX_RETRIES, DEFAULT_NOT_FOUND, (message, problemType) =>
-      problemType === MARINE_FORECAST_NOT_SUPPORTED
-        ? marineUnsupported(`marine zone ${points.forecastZone}`)
-        : notFound(message),
+    const data = await nwsFetch(
+      url,
+      ctx,
+      MAX_RETRIES,
+      DEFAULT_NOT_FOUND,
+      (message, problemType) => {
+        if (problemType === MARINE_FORECAST_NOT_SUPPORTED) {
+          return marineUnsupported(`marine zone ${points.forecastZone}`);
+        }
+        if (problemType === INVALID_OFFICE) return noForecastGrid();
+        return notFound(message);
+      },
     );
 
     const { forecast, gridElevationM } = parseForecastResponse(data, url);
@@ -1523,11 +1637,11 @@ export class NwsService {
     const url = new URL(`${BASE_URL}/alerts/active`);
     setAlertFilterParams(url, params);
     const terms = eventTerms(params.event);
-    const alerts = await this.fetchAlerts(url, params.point, ctx);
+    const fetched = await this.fetchAlerts(url, params.point, ctx);
+    if (terms.length === 0) return { alerts: fetched };
     return {
-      alerts: terms.length
-        ? alerts.filter((alert) => matchesEventTerms(alert.event, terms))
-        : alerts,
+      alerts: fetched.filter((alert) => matchesEventTerms(alert.event, terms)),
+      unfilteredAlerts: fetched,
     };
   }
 
@@ -1535,7 +1649,7 @@ export class NwsService {
    * Alert messages issued in a window, newest first by `sent`, from `/alerts` —
    * every message NWS keeps (7 days), updates and cancellations included, not
    * only the active ones. The window bounds `sent`, inclusive at both ends.
-   * `event` must hold exact type names (see `matchAlertEventTypes`), and `limit`
+   * `event` must hold exact type names (see `resolveAlertEventTerms`), and `limit`
    * is sent as given: paging is the caller's. NWS's own `cursor` is never sent —
    * it drops messages that share a `sent` instant.
    */
@@ -1585,13 +1699,20 @@ export class NwsService {
   }
 
   /**
-   * The `/alerts/types` names that match any of `terms` the way an active search
-   * matches an alert's event: case-insensitively, in part. Empty when none does.
+   * Best-effort read of `/alerts/types` to resolve zero-match `event` terms on an
+   * active search: every upstream failure or deadline expiry reads as `unread`, and
+   * the caller's cancellation propagates. Stays uncached like `listAlertTypes()`.
    */
-  async matchAlertEventTypes(terms: readonly string[], ctx: Context): Promise<readonly string[]> {
-    const normalized = eventTerms(terms);
-    const types = await this.listAlertTypes(ctx);
-    return types.filter((type) => matchesEventTerms(type, normalized));
+  async lookUpAlertTypes(ctx: Context, callerSignal: AbortSignal): Promise<AlertTypeLookup> {
+    const read = await readBestEffort(ctx, callerSignal, (readCtx) => this.listAlertTypes(readCtx));
+    if (!read.ok) {
+      ctx.log.info('Alert event type lookup unavailable', {
+        url: `${BASE_URL}/alerts/types`,
+        code: read.error.code,
+      });
+      return { status: 'unread' };
+    }
+    return { status: 'read', types: read.value };
   }
 
   /** Fetch one alert collection, its point-search failures explained, its repeats collapsed. */
@@ -1750,72 +1871,241 @@ export class NwsService {
           reason: 'no_observations',
         });
       }
-      return { observation };
+      return { alaskaFallback: false, observation };
     }
 
-    // Coordinates — resolve nearest station, then fetch observation sequentially
+    // Coordinates — resolve nearby stations and walk up to 5 until one qualifies (issues #120, #123)
     if (params.latitude === undefined || params.longitude === undefined) {
       throw validationError('Provide either stationId or both latitude and longitude.');
     }
     const lat = params.latitude;
     const lon = params.longitude;
-    return withCallDeadline(ctx, async (deadlineCtx) => {
-      const points = await resolvePoints(lat, lon, deadlineCtx, this.pointsCache);
-      // A point beyond the grid has no station list to follow — no stations nearby.
-      const stations =
-        points.kind === 'gridded'
-          ? await this.fetchStations(points.observationStationsUrl, deadlineCtx)
-          : [];
+    return withCallDeadline(ctx, async (deadlineCtx, callerSignal) => {
+      const { alaskaFallback, stations } = await this.resolveNearbyStations(lat, lon, deadlineCtx);
       const origin = { latitude: lat, longitude: lon };
-      const nearest = stations
+      const candidates = stations
         .map((station) => ({
           station,
           distance:
             station.coordinates === null ? null : distanceKm(origin, lonLat(station.coordinates)),
         }))
-        .sort(byDistance)[0];
+        .sort(byDistance)
+        .filter(({ station }) => PATH_ID_PATTERN.test(station.stationId))
+        .slice(0, MAX_COORDINATE_STATIONS);
 
-      if (!nearest) {
+      if (candidates.length === 0) {
         throw notFound('No observation stations found near this location.', {
           latitude: lat,
           longitude: lon,
           reason: 'no_stations_nearby',
         });
       }
-      const nearestStation = nearest.station;
-      const stationId = nearestStation.stationId;
-      const stationName = nearestStation.name;
-      const stationTimeZone = isValidTimeZone(nearestStation.timeZone)
-        ? nearestStation.timeZone
-        : null;
 
-      const latestObsUrl = `${BASE_URL}/stations/${stationId}/observations/latest`;
-      deadlineCtx.log.info('Fetching latest observation', { stationId });
-      // NWS just listed this station, so a 404 here means it has no current data.
-      const data = await nwsFetch(
-        latestObsUrl,
-        deadlineCtx,
-        MAX_RETRIES,
-        `Station '${stationId}' has no recent observations.`,
-        (message) => notFound(message, { stationId, reason: 'no_observations' }),
-      );
+      const nowMs = Date.now();
+      const historyStart = new Date(nowMs - STALE_THRESHOLD_MS)
+        .toISOString()
+        .replace(/\.\d{3}Z$/, 'Z');
+      const hasTemperature = (obs: Observation) =>
+        obs.temperature.value !== null || hasRawMetarTemperature(obs.rawMessage);
+      const buildResult = (
+        observation: Observation,
+        roundedDistance: number | null,
+        skipped: readonly PassedOverStation[],
+        earlierReport?: EarlierReportInfo,
+      ): ObservationResult => ({
+        alaskaFallback,
+        observation,
+        ...(roundedDistance !== null && { stationDistanceKm: roundedDistance }),
+        ...(skipped.length > 0 && { passedOver: skipped }),
+        ...(earlierReport && { earlierReport }),
+      });
 
-      const observation = parseObservation(
-        data,
-        stationId,
-        stationName,
-        stationTimeZone,
-        latestObsUrl,
-      );
-      if (!observation.timestamp) {
-        throw notFound(`Station ${stationId} has no recent observations.`, {
-          stationId,
-          reason: 'no_observations',
+      type Station1Outcome =
+        | { readonly kind: 'no_observations'; readonly error: McpError }
+        | {
+            readonly kind: 'observation';
+            readonly distanceKm: number | null;
+            readonly observation: Observation;
+          };
+      let station1Outcome: Station1Outcome | undefined;
+      const passedOver: PassedOverStation[] = [];
+
+      for (const [index, candidate] of candidates.entries()) {
+        const { stationId, name: stationName, timeZone: rawTimeZone } = candidate.station;
+        const stationTimeZone = isValidTimeZone(rawTimeZone) ? rawTimeZone : null;
+        const roundedDist =
+          candidate.distance === null ? null : Math.round(candidate.distance * 10) / 10;
+        const latestObsUrl = `${BASE_URL}/stations/${stationId}/observations/latest`;
+
+        let latestObs: Observation;
+        if (index === 0) {
+          deadlineCtx.log.info('Fetching latest observation', { stationId });
+          let data: unknown;
+          try {
+            // NWS just listed this station, so a 404 here means it has no current data.
+            // Keep MAX_RETRIES on Station 1 so non-404 errors and deadline timeouts propagate unchanged.
+            data = await nwsFetch(
+              latestObsUrl,
+              deadlineCtx,
+              MAX_RETRIES,
+              `Station '${stationId}' has no recent observations.`,
+              (message) => notFound(message, { stationId, reason: 'no_observations' }),
+            );
+          } catch (error) {
+            if (error instanceof McpError && error.data?.reason === 'no_observations') {
+              station1Outcome = { kind: 'no_observations', error };
+              passedOver.push({ stationId, distanceKm: roundedDist, reason: 'no_observations' });
+              continue;
+            }
+            throw error;
+          }
+
+          const parsed = parseObservation(
+            data,
+            stationId,
+            stationName,
+            stationTimeZone,
+            latestObsUrl,
+          );
+          if (!parsed.timestamp) {
+            const error = notFound(`Station ${stationId} has no recent observations.`, {
+              stationId,
+              reason: 'no_observations',
+            });
+            station1Outcome = { kind: 'no_observations', error };
+            passedOver.push({ stationId, distanceKm: roundedDist, reason: 'no_observations' });
+            continue;
+          }
+          station1Outcome = { kind: 'observation', observation: parsed, distanceKm: roundedDist };
+          latestObs = parsed;
+        } else {
+          if (callerSignal.aborted) {
+            throw requestCancelled(
+              'NWS API request cancelled — the caller disconnected.',
+              { url: latestObsUrl },
+              { cause: callerSignal.reason },
+            );
+          }
+          if (deadlineCtx.signal.aborted) break;
+
+          deadlineCtx.log.info('Fetching fallback station latest observation', {
+            stationId,
+            attempt: index + 1,
+          });
+          const read = await readBestEffort(deadlineCtx, callerSignal, async (readCtx) => {
+            const data = await nwsFetch(
+              latestObsUrl,
+              readCtx,
+              SIDE_READ_RETRIES,
+              `Station '${stationId}' has no recent observations.`,
+              (message) => notFound(message, { stationId, reason: 'no_observations' }),
+            );
+            return parseObservation(data, stationId, stationName, stationTimeZone, latestObsUrl);
+          });
+          if (!read.ok) {
+            if (deadlineCtx.signal.aborted) break;
+            const reason =
+              read.error.data?.reason === 'no_observations' ? 'no_observations' : 'unreadable';
+            passedOver.push({ stationId, distanceKm: roundedDist, reason });
+            continue;
+          }
+          if (!read.value.timestamp) {
+            passedOver.push({ stationId, distanceKm: roundedDist, reason: 'no_observations' });
+            continue;
+          }
+          latestObs = read.value;
+        }
+
+        const observedMs = Date.parse(latestObs.timestamp);
+        if (Number.isNaN(observedMs)) {
+          passedOver.push({
+            stationId,
+            distanceKm: roundedDist,
+            reason: 'unreadable_timestamp',
+          });
+          continue;
+        }
+        if (nowMs - observedMs > STALE_THRESHOLD_MS) {
+          const ageHours = Math.round(((nowMs - observedMs) / 3_600_000) * 10) / 10;
+          passedOver.push({ stationId, distanceKm: roundedDist, reason: 'stale', ageHours });
+          continue;
+        }
+        if (hasTemperature(latestObs)) {
+          return buildResult(latestObs, roundedDist, passedOver);
+        }
+
+        // Fresh report lacks temperature — check 2-hour history for the newest <= 2h
+        // report carrying a decoded or raw METAR temperature.
+        if (callerSignal.aborted) {
+          throw requestCancelled(
+            'NWS API request cancelled — the caller disconnected.',
+            { url: `${BASE_URL}/stations/${stationId}/observations` },
+            { cause: callerSignal.reason },
+          );
+        }
+        if (deadlineCtx.signal.aborted) break;
+
+        const historyUrl = new URL(`${BASE_URL}/stations/${stationId}/observations`);
+        historyUrl.searchParams.set('start', historyStart);
+        const historyHref = historyUrl.toString();
+        const historyRead = await readBestEffort(deadlineCtx, callerSignal, async (readCtx) => {
+          const rawHistory = await nwsFetch(historyHref, readCtx, SIDE_READ_RETRIES);
+          return parsePayload(
+            observationCollectionSchema,
+            rawHistory,
+            'NWS observation history response is unusable.',
+            historyHref,
+          );
         });
+
+        if (historyRead.ok) {
+          let bestObs: Observation | undefined;
+          let bestMs = Number.NEGATIVE_INFINITY;
+          for (const feature of historyRead.value.features ?? []) {
+            const candidateObs = mapObservationFeature(
+              feature,
+              stationId,
+              stationName,
+              stationTimeZone,
+            );
+            const candidateMs = Date.parse(candidateObs.timestamp);
+            if (
+              !Number.isNaN(candidateMs) &&
+              nowMs - candidateMs <= STALE_THRESHOLD_MS &&
+              hasTemperature(candidateObs) &&
+              candidateMs > bestMs
+            ) {
+              bestObs = candidateObs;
+              bestMs = candidateMs;
+            }
+          }
+          if (bestObs) {
+            const earlierReport =
+              bestMs < observedMs
+                ? {
+                    latestTimestamp: latestObs.timestamp,
+                    selectedTimestamp: bestObs.timestamp,
+                  }
+                : undefined;
+            return buildResult(bestObs, roundedDist, passedOver, earlierReport);
+          }
+        }
+
+        if (deadlineCtx.signal.aborted) break;
+        passedOver.push({ stationId, distanceKm: roundedDist, reason: 'no_temperature' });
       }
-      // A station whose listed coordinates are missing or non-numeric has no distance to report.
-      if (nearest.distance === null) return { observation };
-      return { observation, stationDistanceKm: Math.round(nearest.distance * 10) / 10 };
+
+      if (station1Outcome?.kind === 'observation') {
+        return buildResult(station1Outcome.observation, station1Outcome.distanceKm, []);
+      }
+      throw (
+        station1Outcome?.error ??
+        notFound('No observation stations found near this location.', {
+          latitude: lat,
+          longitude: lon,
+          reason: 'no_stations_nearby',
+        })
+      );
     });
   }
 
@@ -1894,29 +2184,143 @@ export class NwsService {
   /** Find every observation station near coordinates, sorted by proximity. */
   async findStations(lat: number, lon: number, ctx: Context): Promise<FindStationsResult> {
     return await withCallDeadline(ctx, async (deadlineCtx) => {
-      const points = await resolvePoints(lat, lon, deadlineCtx, this.pointsCache);
-      // A point beyond the grid has no station list to follow: an empty result, not an error.
-      if (points.kind !== 'gridded') return { stations: [] };
-
-      const found = await this.fetchStations(points.observationStationsUrl, deadlineCtx);
+      const { alaskaFallback, stations: found } = await this.resolveNearbyStations(
+        lat,
+        lon,
+        deadlineCtx,
+      );
       const origin = { latitude: lat, longitude: lon };
-      const stations: StationResult[] = found.map((s) => {
-        const position = s.coordinates && lonLat(s.coordinates);
-        return {
-          stationId: s.stationId,
-          name: s.name,
-          distance: position && Math.round(distanceKm(origin, position) * 10) / 10,
-          bearing: position && compassBearing(origin, position),
-          elevation: s.elevation,
-          timeZone: s.timeZone,
-          county: s.county,
-          forecastZone: s.forecastZone,
-        };
-      });
-      stations.sort(byDistance);
+      const stations: StationResult[] = found
+        .map((s) => {
+          const position = s.coordinates && lonLat(s.coordinates);
+          const rawDistance = position ? distanceKm(origin, position) : null;
+          return {
+            rawDistance,
+            result: {
+              stationId: s.stationId,
+              name: s.name,
+              distance: rawDistance === null ? null : Math.round(rawDistance * 10) / 10,
+              bearing: position && compassBearing(origin, position),
+              elevation: s.elevation,
+              timeZone: s.timeZone,
+              county: s.county,
+              forecastZone: s.forecastZone,
+            },
+          };
+        })
+        .sort((a, b) => byDistance({ distance: a.rawDistance }, { distance: b.rawDistance }))
+        .map(({ result }) => result);
 
-      return { stations };
+      return { alaskaFallback, stations };
     });
+  }
+
+  /**
+   * Resolve stations for a point, falling back to Alaska `/^P[A-Z]{3}$/` airports when a
+   * gridded Alaska land (`AK*`) or coastal (`PK*`) cell returns an empty station list (#120).
+   */
+  private async resolveNearbyStations(
+    lat: number,
+    lon: number,
+    ctx: Context,
+  ): Promise<{ readonly alaskaFallback: boolean; readonly stations: readonly Station[] }> {
+    const points = await resolvePoints(lat, lon, ctx, this.pointsCache);
+    // A point beyond the grid has no station list to follow.
+    if (points.kind !== 'gridded') return { alaskaFallback: false, stations: [] };
+
+    const gridStations = await this.fetchStations(points.observationStationsUrl, ctx);
+    if (gridStations.length > 0) return { alaskaFallback: false, stations: gridStations };
+
+    const isAlaskaZone =
+      points.forecastZone.startsWith('AK') || points.forecastZone.startsWith('PK');
+    if (!isAlaskaZone) return { alaskaFallback: false, stations: [] };
+
+    const alaskaStations = await this.fetchAlaskaAirportStations(ctx);
+    return { alaskaFallback: alaskaStations.length > 0, stations: alaskaStations };
+  }
+
+  /**
+   * Cached statewide Alaska airport station list (`/^P[A-Z]{3}$/`). Concurrent cold callers
+   * share one sweep via `BoundedCache.getOrLoad`; caller disconnect stays `RequestCancelled`
+   * and 55 s call-deadline expiry maps to `Timeout` without aborting sibling waiters.
+   */
+  private async fetchAlaskaAirportStations(ctx: Context): Promise<readonly Station[]> {
+    try {
+      return await this.alaskaStationsCache.getOrLoad(
+        ALASKA_STATIONS_CACHE_KEY,
+        (loadSignal) => this.loadAlaskaAirportStations({ ...ctx, signal: loadSignal }),
+        { signal: ctx.signal },
+      );
+    } catch (error) {
+      // `getOrLoad` rejects a caller that disconnects or hits the call deadline with the
+      // bare abort reason; reclassify so `withCallDeadline` maps deadline expiry to Timeout.
+      if (ctx.signal.aborted && !(error instanceof McpError)) {
+        throw requestCancelled(
+          'NWS API request cancelled — the caller disconnected.',
+          { url: ALASKA_STATIONS_URL },
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Paginate `GET /stations?state=AK&limit=500` via same-origin `pagination.next`.
+   * Stops on `features.length === 0` (NWS still emits `pagination.next` on the empty page),
+   * refuses off-origin URLs, stops on repeated URLs or the 20-page cap, deduplicates by
+   * `stationId`, and keeps `/^P[A-Z]{3}$/` airport identifiers.
+   */
+  private async loadAlaskaAirportStations(ctx: Context): Promise<readonly Station[]> {
+    const seenUrls = new Set<string>();
+    const stationsById = new Map<string, Station>();
+    let nextUrl: string | undefined = ALASKA_STATIONS_URL;
+
+    for (let page = 0; page < ALASKA_STATIONS_MAX_PAGES && nextUrl !== undefined; page++) {
+      if (seenUrls.has(nextUrl)) break;
+      seenUrls.add(nextUrl);
+
+      ctx.log.info('Fetching Alaska stations page', { page: page + 1, url: nextUrl });
+      const parsed = parsePayload(
+        pagedStationCollectionSchema,
+        await nwsFetch(nextUrl, ctx),
+        'NWS observation stations response is unusable.',
+        nextUrl,
+      );
+      if (parsed.features.length === 0) break;
+
+      for (const station of mapStationFeatures(parsed.features)) {
+        if (
+          ALASKA_AIRPORT_ID_PATTERN.test(station.stationId) &&
+          !stationsById.has(station.stationId)
+        ) {
+          stationsById.set(station.stationId, station);
+        }
+      }
+
+      const rawNext = parsed.pagination?.next?.trim();
+      if (!rawNext) break;
+
+      let parsedNext: URL;
+      try {
+        parsedNext = new URL(rawNext);
+      } catch (error) {
+        throw serializationError(
+          'NWS stations pagination returned an invalid next URL.',
+          { url: nextUrl, nextUrl: rawNext },
+          { cause: error },
+        );
+      }
+      if (parsedNext.origin !== BASE_URL) {
+        throw serializationError('NWS stations pagination returned an off-origin next URL.', {
+          url: nextUrl,
+          nextUrl: rawNext,
+        });
+      }
+      nextUrl = parsedNext.href;
+    }
+
+    return [...stationsById.values()];
   }
 
   /** Fetch and parse a grid cell's observation-station list. */
@@ -1942,66 +2346,181 @@ export class NwsService {
   }
 
   /**
-   * Get the latest narrative product (e.g., AFD, HWO, CWF, SWO) filed under a location
-   * code. Two-hop: (1) list products for office/type — newest first; (2) fetch full
+   * Get a narrative product (e.g., AFD, HWO, SRF, CWF, SWO, CLI, TAF) filed under a
+   * location or station code — the newest on file, or the newest issued strictly before
+   * `options.issuedBefore`. Two-hop: (1) list products for location/type; (2) fetch full
    * product by ID. An empty list fails as `no_products` (see `explainEmptyList`).
    */
   async getOfficeDiscussion(
     office: string,
     productType: string,
     ctx: Context,
+    options?: { readonly issuedBefore?: IssuedBeforeBound },
   ): Promise<OfficeDiscussionResult> {
+    const station = isStationProductType(productType);
+    const resolution = station ? resolveStationCode(office, productType) : undefined;
+    if (station && resolution === undefined) {
+      throw stationNotFiled(office, productType);
+    }
+
     /**
      * A malformed code is asked nothing. For a national product, it is usually a
      * center's or a storm's name, and the codes on file still answer it.
      */
     const outlook = isOutlookProductType(productType);
-    const askable = (outlook ? LOCATION_CODE_PATTERN : PATH_ID_PATTERN).test(office);
+    const askable = station || (outlook ? LOCATION_CODE_PATTERN : PATH_ID_PATTERN).test(office);
     if (!askable && !outlook) {
       throw isMarineProductType(productType)
         ? marineNotFiled(office, productType)
         : unknownOffice(office, productType);
     }
 
+    const location = resolution?.location ?? office;
     return await withCallDeadline(ctx, async (deadlineCtx, callerSignal) => {
-      const latestId = askable
-        ? await this.fetchLatestProductId(office, productType, deadlineCtx)
+      const selection = askable
+        ? await this.selectProductFromList(
+            office,
+            location,
+            productType,
+            resolution?.regionFilter,
+            options?.issuedBefore,
+            deadlineCtx,
+          )
         : undefined;
-      if (latestId === undefined) {
+      if (selection === undefined) {
         throw await this.explainEmptyList(office, productType, deadlineCtx, callerSignal);
       }
 
-      const productUrl = `${BASE_URL}/products/${latestId}`;
-      deadlineCtx.log.info('Fetching product detail', { id: latestId });
+      const productUrl = `${BASE_URL}/products/${selection.id}`;
+      deadlineCtx.log.info('Fetching product detail', { id: selection.id });
 
-      return readTextProduct(await nwsFetch(productUrl, deadlineCtx), productUrl);
+      const product = readTextProduct(await nwsFetch(productUrl, deadlineCtx), productUrl);
+      return {
+        ...product,
+        ...(selection.olderProducts ? { olderProducts: selection.olderProducts } : {}),
+        ...(selection.tafCollision ? { tafCollision: selection.tafCollision } : {}),
+      };
     });
   }
 
-  /** The ID of the newest product of a type under a location code; undefined when none is on file. */
-  private async fetchLatestProductId(
+  /**
+   * Select the product ID to fetch from `/products/types/{type}/locations/{location}`:
+   * applies any 4-character station region filter first, then picks the maximum parsed
+   * `issuanceTime` (strictly before `issuedBefore` when set, preserving upstream order
+   * on same-minute ties), and counts strictly older candidates. Throws `no_products`
+   * directly when candidates exist but none is strictly older than `issuedBefore`.
+   */
+  private async selectProductFromList(
     office: string,
+    location: string,
     productType: string,
+    regionFilter: ((issuingOffice: string) => boolean) | undefined,
+    issuedBefore: IssuedBeforeBound | undefined,
     ctx: Context,
-  ): Promise<string | undefined> {
-    const listUrl = `${BASE_URL}/products/types/${productType}/locations/${office}`;
-    ctx.log.info('Fetching product list', { office, productType });
+  ): Promise<
+    | {
+        readonly id: string;
+        readonly olderProducts?: OlderProductsSummary;
+        readonly tafCollision?: readonly [string, string];
+      }
+    | undefined
+  > {
+    const listUrl = `${BASE_URL}/products/types/${productType}/locations/${location}`;
+    ctx.log.info('Fetching product list', { office, location, productType });
     const list = parsePayload(
       productListSchema,
       await nwsFetch(listUrl, ctx),
       'NWS product list response is unusable.',
       listUrl,
     );
-    return list['@graph']?.[0]?.id;
+    const rawItems = list['@graph'] ?? [];
+    if (rawItems.length === 0) return;
+
+    const candidates = regionFilter
+      ? rawItems.filter(
+          (item) => item.issuingOffice !== undefined && regionFilter(item.issuingOffice),
+        )
+      : rawItems;
+    if (candidates.length === 0) return;
+
+    const tafCollision = detectTafCollision(office, productType, candidates);
+    const dated: { readonly id: string; readonly issuanceTime: string; readonly ms: number }[] = [];
+    for (const item of candidates) {
+      if (item.issuanceTime === undefined) continue;
+      const ms = Date.parse(item.issuanceTime);
+      if (Number.isFinite(ms)) {
+        dated.push({ id: item.id, issuanceTime: item.issuanceTime, ms });
+      }
+    }
+
+    let chosen: { readonly id: string; readonly ms?: number } | undefined;
+    if (issuedBefore !== undefined) {
+      let best: { readonly id: string; readonly ms: number } | undefined;
+      let oldest: { readonly issuanceTime: string; readonly ms: number } | undefined;
+      for (const item of dated) {
+        if (oldest === undefined || item.ms < oldest.ms) oldest = item;
+        if (item.ms < issuedBefore.epochMs && (best === undefined || item.ms > best.ms)) {
+          best = item;
+        }
+      }
+      if (best === undefined) {
+        const message = oldest
+          ? `No ${productType} on file for ${office} is older than ${issuedBefore.text}. The oldest ${productType} on file for ${office} was issued at ${oldest.issuanceTime}; NWS keeps about 7 days of products.`
+          : `No ${productType} on file for ${office} is older than ${issuedBefore.text}; NWS keeps about 7 days of products.`;
+        const hint = oldest
+          ? `Omit issued_before to get the newest ${productType} on file, or pass an issued_before timestamp later than ${oldest.issuanceTime}.`
+          : `Omit issued_before to get the newest ${productType} on file.`;
+        throw notFound(message, {
+          office,
+          productType,
+          issuedBefore: issuedBefore.text,
+          ...(oldest ? { oldestIssuanceTime: oldest.issuanceTime } : {}),
+          reason: 'no_products',
+          recovery: { hint },
+        });
+      }
+      chosen = best;
+    } else if (dated.length > 0) {
+      let newest: { readonly id: string; readonly ms: number } | undefined;
+      for (const item of dated) {
+        if (newest === undefined || item.ms > newest.ms) newest = item;
+      }
+      chosen = newest;
+    } else {
+      chosen = candidates[0];
+    }
+
+    if (chosen === undefined) return;
+
+    let olderProducts: OlderProductsSummary | undefined;
+    if (chosen.ms !== undefined) {
+      let count = 0;
+      let oldest: { readonly issuanceTime: string; readonly ms: number } | undefined;
+      for (const item of dated) {
+        if (item.ms < chosen.ms) {
+          count++;
+          if (oldest === undefined || item.ms < oldest.ms) oldest = item;
+        }
+      }
+      if (count > 0 && oldest !== undefined) {
+        olderProducts = { count, oldestIssuanceTime: oldest.issuanceTime };
+      }
+    }
+
+    return {
+      id: chosen.id,
+      ...(olderProducts ? { olderProducts } : {}),
+      ...(tafCollision ? { tafCollision } : {}),
+    };
   }
 
   /**
    * The `no_products` failure for an empty product list, which NWS gives alike for a code
-   * that doesn't exist and one with nothing on file. A national product names the codes
-   * that have one now, and a marine type names where it is filed: neither is filed under
-   * offices alone, so `/offices` can't settle their codes. For the rest, a probe of
-   * `/offices/{code}` tells an unknown office (404) from one with nothing to serve,
-   * except for the codes NWS keeps no office record for.
+   * that doesn't exist and one with nothing on file. Station types (`CLI`/`TAF`) never
+   * probe `/offices` or `/locations`; national products name the codes that have one now,
+   * and marine types name where each is filed. For the rest, a probe of `/offices/{code}`
+   * tells an unknown office (404) from one with nothing to serve, except for the codes NWS
+   * keeps no office record for.
    */
   private async explainEmptyList(
     office: string,
@@ -2009,6 +2528,7 @@ export class NwsService {
     ctx: Context,
     callerSignal: AbortSignal,
   ): Promise<McpError> {
+    if (isStationProductType(productType)) return stationNotFiled(office, productType);
     if (isOutlookProductType(productType)) {
       const codesOnFile = await this.readCodesOnFile(productType, ctx, callerSignal);
       return outlookNotFiled(productType, office, codesOnFile);
@@ -2199,13 +2719,14 @@ export class NwsService {
 
         // The endpoint's answer says nothing about the zone's other products. The record
         // names where its ZFP is filed, and its geometry yields a point for
-        // nws_get_forecast, with no extra request; with neither, the contract recovery stands.
+        // nws_get_forecast where NWS serves a grid, with no extra request.
         const geometry =
           probed.body !== null && typeof probed.body === 'object' && 'geometry' in probed.body
             ? probed.body.geometry
             : undefined;
-        const point = interiorPoint(geometry);
-        const hint = landForecastHint(zoneId, locationToken(zoneRecord), point);
+        const grid = locationToken(zoneRecord);
+        const point = hasLandForecastGrid(zoneId, grid) ? interiorPoint(geometry) : undefined;
+        const hint = landForecastHint(zoneId, grid, point);
         const unavailable = `Zone "${zoneId}" exists, but the NWS zone forecast endpoint returned HTTP ${status} for it.`;
         throw notFound(
           point

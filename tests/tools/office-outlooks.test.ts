@@ -57,7 +57,7 @@ describe('nws_get_office_discussion — national outlooks', () => {
     const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
     return { result, structured: result.structuredContent as Record<string, unknown>, text };
   };
-  /** Serve `product` as the newest one under its code and call for it at `now`. */
+  /** Serve `product` as the sole product under its code and call for it at `now`. */
   const serve = async (
     product: OfficeDiscussionResult,
     office: string,
@@ -65,7 +65,15 @@ describe('nws_get_office_discussion — national outlooks', () => {
     args: Record<string, unknown> = {},
   ) => {
     vi.setSystemTime(new Date(now));
-    route(listPath(product.productCode, office), { '@graph': [{ id: 'p1' }, { id: 'p0' }] });
+    route(listPath(product.productCode, office), {
+      '@graph': [
+        {
+          id: 'p1',
+          issuanceTime: product.issuanceTime,
+          issuingOffice: product.issuingOffice,
+        },
+      ],
+    });
     route('/products/p1', product);
     return await call({ office, product_type: product.productCode, ...args });
   };
@@ -117,7 +125,7 @@ describe('nws_get_office_discussion — national outlooks', () => {
       });
       expect(result.isError).toBe(true);
       expect(text).toContain(
-        'No section of the latest DY1 SWO matches "SUMMARY". This product has no sections to select; omit sections to get it whole.',
+        'No section of the DY1 SWO matches "SUMMARY". This product has no sections to select; omit sections to get it whole.',
       );
     });
   });
@@ -198,6 +206,69 @@ describe('nws_get_office_discussion — national outlooks', () => {
     it('leaves an old AFD alone, whatever its age', async () => {
       const { structured } = await serve(loadProduct('box-afd'), 'BOX', '2026-12-27T00:00:00Z');
       expect(structured).not.toHaveProperty('notice');
+    });
+
+    it.each([
+      ['mcd-swo', 'MCD'],
+      ['at4-tcp', 'AT4'],
+      ['at4-tcd', 'AT4'],
+      ['at-two', 'AT'],
+      ['dy1-swo', 'DY1'],
+      ['erd-qpf', 'ERD'],
+    ])(
+      'suppresses outlookNotice on %s when issued_before is set, even past expiry or overdue threshold',
+      async (name, office) => {
+        const product = loadProduct(name);
+        const olderTime = new Date(Date.parse(product.issuanceTime) - 36 * 3_600_000).toISOString();
+        const olderProduct = { ...product, issuanceTime: olderTime };
+        vi.setSystemTime(new Date(Date.parse(product.issuanceTime) + 48 * 3_600_000));
+        route(listPath(product.productCode, office), {
+          '@graph': [
+            { id: 'p2', issuanceTime: product.issuanceTime, issuingOffice: product.issuingOffice },
+            { id: 'p1', issuanceTime: olderTime, issuingOffice: product.issuingOffice },
+          ],
+        });
+        route('/products/p1', olderProduct);
+
+        const { result, structured } = await call({
+          office,
+          product_type: product.productCode,
+          issued_before: product.issuanceTime,
+        });
+        expect(result.isError).toBeFalsy();
+        const notice = String(structured.notice ?? '');
+        expect(notice).not.toContain('newest');
+        expect(notice).not.toContain('more than');
+        expect(notice).not.toContain('Several mesoscale discussions');
+        if (name === 'mcd-swo') {
+          expect(notice).toMatch(
+            /^This SWO expired at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z and is no longer in effect\.$/,
+          );
+        } else {
+          expect(structured).not.toHaveProperty('notice');
+        }
+      },
+    );
+
+    it('skips /locations probe when non-empty outlook @graph has nothing older than issued_before', async () => {
+      const product = loadProduct('dy1-swo');
+      vi.setSystemTime(new Date(product.issuanceTime));
+      route(listPath('SWO', 'DY1'), {
+        '@graph': [
+          { id: 'p1', issuanceTime: product.issuanceTime, issuingOffice: product.issuingOffice },
+        ],
+      });
+
+      const { result } = await call({
+        office: 'DY1',
+        product_type: 'SWO',
+        issued_before: product.issuanceTime,
+      });
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as { error: { code: number; message: string } };
+      expect(error.code).toBe(JsonRpcErrorCode.NotFound);
+      expect(error.message).toContain(product.issuanceTime);
+      expect(requested()).toEqual([listPath('SWO', 'DY1')]);
     });
   });
 

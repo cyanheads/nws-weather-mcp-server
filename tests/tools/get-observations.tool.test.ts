@@ -28,6 +28,7 @@ const { getObservationsTool } = await import(
 // relativeHumidity 66.720955975373, barometricPressure 101693.25) so handler
 // tests can assert the rounding that keeps structuredContent in parity with format().
 const observationResult: ObservationResult = {
+  alaskaFallback: false,
   observation: {
     stationId: 'KSEA',
     stationName: 'Seattle-Tacoma International Airport',
@@ -78,7 +79,7 @@ describe('nws_get_observations', () => {
             observation[key] = { ...observation[key], value: index < missing ? null : 0 };
           }
         });
-        mockGetObservation.mockResolvedValueOnce({ observation });
+        mockGetObservation.mockResolvedValueOnce({ alaskaFallback: false, observation });
         const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
         const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
         expect(result.structuredContent).toMatchObject({
@@ -111,7 +112,7 @@ describe('nws_get_observations', () => {
           'visibility',
         ] as const)
           observation[key] = { ...observation[key], value: null };
-        mockGetObservation.mockResolvedValueOnce({ observation });
+        mockGetObservation.mockResolvedValueOnce({ alaskaFallback: false, observation });
         const result = await runToolContract(getObservationsTool, { station_id: 'KSEA' });
         expect(result.structuredContent).toMatchObject({
           notice: expect.stringContaining('Limited data'),
@@ -146,7 +147,7 @@ describe('nws_get_observations', () => {
         };
         for (const key of ['dewpoint', 'windSpeed', 'visibility'] as const)
           observation[key] = { ...observation[key], value: null };
-        mockGetObservation.mockResolvedValueOnce({ observation });
+        mockGetObservation.mockResolvedValueOnce({ alaskaFallback: false, observation });
         const result = await runToolContract(getObservationsTool, { station_id: 'KDEN' });
         const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
         expect((result.structuredContent as { notice?: string }).notice).toBe(
@@ -172,6 +173,7 @@ describe('nws_get_observations', () => {
     // Then a record carrying neither.
     const pa = (value: number | null) => ({ value, unitCode: 'wmoUnit:Pa' });
     const withPressure = (altimeter: number | null, seaLevel: number | null) => ({
+      alaskaFallback: false,
       observation: {
         ...observationResult.observation,
         barometricPressure: pa(altimeter),
@@ -280,6 +282,7 @@ describe('nws_get_observations', () => {
   it('keeps METAR tenths on both surfaces and derives °F from the one-decimal value (issue #64)', async () => {
     // KPDX 2026-10-23T06:53Z: raw `08/03 … T00830033`, NWS-computed wind chill float.
     mockGetObservation.mockResolvedValueOnce({
+      alaskaFallback: false,
       observation: {
         ...observationResult.observation,
         temperature: { value: 8.3, unitCode: 'wmoUnit:degC' },
@@ -318,6 +321,7 @@ describe('nws_get_observations', () => {
     const mm = (value: number | null) => ({ value, unitCode: 'wmoUnit:mm' });
     mockGetObservation
       .mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           precipitationLastHour: mm(3.3),
@@ -326,6 +330,7 @@ describe('nws_get_observations', () => {
         },
       })
       .mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           precipitationLastHour: mm(0),
@@ -550,7 +555,7 @@ describe('nws_get_observations', () => {
       slots.slice(0, missing).forEach((slot) => {
         for (const key of slot) observation[key] = { ...observation[key], value: null };
       });
-      return { observation };
+      return { alaskaFallback: false, observation };
     }
 
     beforeEach(() => {
@@ -650,6 +655,7 @@ describe('nws_get_observations', () => {
     it('returns both when the station was resolved from coordinates', async () => {
       // BUSW1 Burnt Mountain, nearest to the Mount Rainier summit (46.8529, -121.7604).
       mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           stationId: 'BUSW1',
@@ -678,6 +684,7 @@ describe('nws_get_observations', () => {
 
     it('renders a distance of 0 rather than dropping it', async () => {
       mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: observationResult.observation,
         stationDistanceKm: 0,
       });
@@ -696,6 +703,7 @@ describe('nws_get_observations', () => {
     it('returns the elevation and no distance key for a station_id', async () => {
       // PHNL's observation record states 5 m.
       mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           stationId: 'PHNL',
@@ -714,6 +722,7 @@ describe('nws_get_observations', () => {
 
     it('renders a station elevation that rounds to 0 m on both surfaces', async () => {
       mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           elevation: { value: 0.3, unitCode: 'wmoUnit:m' },
@@ -728,6 +737,7 @@ describe('nws_get_observations', () => {
 
     it('returns a null elevation and no Station Elevation line when NWS sends none', async () => {
       mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           elevation: { value: null, unitCode: '' },
@@ -763,6 +773,7 @@ describe('nws_get_observations', () => {
       // Set the timestamp to 3 hours ago
       const staleTimestamp = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
       const staleResult: ObservationResult = {
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           timestamp: staleTimestamp,
@@ -784,6 +795,7 @@ describe('nws_get_observations', () => {
       // Set the timestamp to 30 minutes ago
       const freshTimestamp = new Date(Date.now() - 30 * 60 * 1000).toISOString();
       const freshResult: ObservationResult = {
+        alaskaFallback: false,
         observation: {
           ...observationResult.observation,
           timestamp: freshTimestamp,
@@ -797,6 +809,137 @@ describe('nws_get_observations', () => {
 
       const enrichment = getEnrichment(ctx);
       expect(enrichment).not.toHaveProperty('notice');
+    });
+  });
+
+  describe('fallback and 2-hour history notices (issues #120, #123)', () => {
+    const ALASKA_NOTICE =
+      'NWS listed no observation stations for this Alaska grid cell; resolved from Alaska airport stations by distance.';
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-04-03T12:00:00Z'));
+      return () => vi.useRealTimers();
+    });
+
+    it('discloses Alaska fallback notice on both surfaces when alaskaFallback is true', async () => {
+      mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: true,
+        observation: { ...observationResult.observation, stationId: 'PAMR' },
+        stationDistanceKm: 2.7,
+      });
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 61.2181,
+        longitude: -149.9003,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        stationId: 'PAMR',
+        stationDistanceKm: 2.7,
+        notice: ALASKA_NOTICE,
+      });
+      expect(linesOf(result).join('\n')).toContain(ALASKA_NOTICE);
+    });
+
+    it('formats a single passed-over station with distance, 0 km, or omitted null distance', async () => {
+      mockGetObservation
+        .mockResolvedValueOnce({
+          alaskaFallback: false,
+          observation: observationResult.observation,
+          stationDistanceKm: 18.1,
+          passedOver: [{ stationId: 'KFNB', distanceKm: 4.2, reason: 'stale', ageHours: 151.2 }],
+        })
+        .mockResolvedValueOnce({
+          alaskaFallback: false,
+          observation: observationResult.observation,
+          stationDistanceKm: 9.4,
+          passedOver: [{ stationId: 'KZER', distanceKm: 0, reason: 'no_observations' }],
+        })
+        .mockResolvedValueOnce({
+          alaskaFallback: false,
+          observation: observationResult.observation,
+          stationDistanceKm: 12.1,
+          passedOver: [{ stationId: 'KNOG', distanceKm: null, reason: 'unreadable_timestamp' }],
+        });
+
+      const withDist = await runToolContract(getObservationsTool, {
+        latitude: 40.08,
+        longitude: -95.59,
+      });
+      expect((withDist.structuredContent as { notice?: string }).notice).toBe(
+        'Passed over nearer station KFNB (4.2 km, 151.2h old).',
+      );
+
+      const withZero = await runToolContract(getObservationsTool, {
+        latitude: 40.08,
+        longitude: -95.59,
+      });
+      expect((withZero.structuredContent as { notice?: string }).notice).toBe(
+        'Passed over nearer station KZER (0 km, no recent observations).',
+      );
+
+      const withoutDist = await runToolContract(getObservationsTool, {
+        latitude: 40.08,
+        longitude: -95.59,
+      });
+      const nullDistNotice = (withoutDist.structuredContent as { notice?: string }).notice;
+      expect(nullDistNotice).toBe('Passed over nearer station KNOG (unreadable timestamp).');
+      expect(nullDistNotice).not.toContain('null');
+    });
+
+    it('composes all notices in deterministic order: Alaska -> passed-over -> earlier report -> stale -> limited', async () => {
+      const sparseStaleObs = {
+        ...observationResult.observation,
+        stationId: 'PANC',
+        timestamp: '2026-04-03T09:00:00Z',
+        rawMessage: 'PANC 030900Z 00000KT 10SM M15/M18 A2902 RMK AO2',
+        temperature: { value: null, unitCode: 'wmoUnit:degC' },
+        dewpoint: { value: null, unitCode: 'wmoUnit:degC' },
+        windSpeed: { value: null, unitCode: 'wmoUnit:km_h-1' },
+        barometricPressure: { value: null, unitCode: 'wmoUnit:Pa' },
+        seaLevelPressure: { value: null, unitCode: 'wmoUnit:Pa' },
+        relativeHumidity: { value: null, unitCode: 'wmoUnit:percent' },
+      };
+      mockGetObservation.mockResolvedValueOnce({
+        alaskaFallback: true,
+        observation: sparseStaleObs,
+        stationDistanceKm: 7.1,
+        passedOver: [
+          { stationId: 'PFWS', distanceKm: 2.1, reason: 'no_temperature' },
+          { stationId: 'PAMR', distanceKm: 2.7, reason: 'unreadable' },
+          { stationId: 'PAEN', distanceKm: null, reason: 'no_observations' },
+        ],
+        earlierReport: {
+          latestTimestamp: '2026-04-03T11:30:00Z',
+          selectedTimestamp: '2026-04-03T09:00:00Z',
+        },
+      });
+
+      const result = await runToolContract(getObservationsTool, {
+        latitude: 61.2181,
+        longitude: -149.9003,
+      });
+
+      const expected = [
+        ALASKA_NOTICE,
+        'Passed over nearer stations PFWS (2.1 km, no temperature in the last 2 hours); PAMR (2.7 km, observation could not be read); PAEN (no recent observations).',
+        'Using earlier report from 2026-04-03T09:00:00Z because the latest observation (2026-04-03T11:30:00Z) reported no temperature.',
+        'Observation is 3h old — data may not reflect current conditions.',
+        'Limited data — most measurements unavailable from this station. Its raw report (rawMessage) is included and may carry values NWS did not decode; otherwise try a different station using nws_find_stations.',
+      ].join(' ');
+
+      expect(result.isError).toBeFalsy();
+      expect((result.structuredContent as { notice?: string }).notice).toBe(expected);
+      expect(linesOf(result).join('\n')).toContain(expected);
+    });
+
+    it('describes Alaska fallback, passed-over stations, and 2-hour history in enrichment.notice', () => {
+      const description = getObservationsTool.enrichment?.notice.description ?? '';
+      expect(description).toMatch(/Alaska/i);
+      expect(description).toMatch(/passed over/i);
+      expect(description).toMatch(/2 hours/i);
     });
   });
 

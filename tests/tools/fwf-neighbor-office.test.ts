@@ -60,7 +60,9 @@ describe('nws_get_office_discussion — a fire zone in a neighboring office', ()
     http.install();
     initNwsService();
     vi.useFakeTimers({ toFake: ['Date'], now: new Date(twcFwf.issuanceTime) });
-    route(LIST, { '@graph': [{ id: 'fwf-1' }] });
+    route(LIST, {
+      '@graph': [{ id: 'fwf-1', issuanceTime: twcFwf.issuanceTime, issuingOffice: 'KTWC' }],
+    });
     route(PRODUCT, twcFwf);
   });
   afterEach(() => {
@@ -101,7 +103,7 @@ describe('nws_get_office_discussion — a fire zone in a neighboring office', ()
     route(FILING, filing('BMX', 'HUN', 'TWC'));
 
     const { error, hint, said, text } = await fail(['alz014']);
-    expect(error.message).toContain('No section of the latest TWC FWF matches "alz014". Available');
+    expect(error.message).toContain('No section of the TWC FWF matches "alz014". Available');
     expect(said).toBe('NWS lists ALZ014 under office "HUN".');
     expect(hint).toBe(
       'Call nws_get_office_discussion with office "HUN", product_type "FWF", and sections ["ALZ014"].',
@@ -213,7 +215,9 @@ describe('nws_get_office_discussion — a fire zone in a neighboring office', ()
   });
 
   it("asks nothing of another type's unmatched zone", async () => {
-    route('/products/types/ZFP/locations/TWC', { '@graph': [{ id: 'fwf-1' }] });
+    route('/products/types/ZFP/locations/TWC', {
+      '@graph': [{ id: 'fwf-1', issuanceTime: twcFwf.issuanceTime, issuingOffice: 'KTWC' }],
+    });
     const result = await runToolContract(getOfficeDiscussionTool, {
       office: 'TWC',
       product_type: 'ZFP',

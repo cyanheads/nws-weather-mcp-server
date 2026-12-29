@@ -10,6 +10,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { partitionProduct } from '@/services/nws/product-sections.js';
 import {
+  gridlessLandForecastHint,
+  hasLandForecastGrid,
   isMarineProductType,
   landForecastHint,
   landProductLocations,
@@ -162,19 +164,66 @@ describe('marineForecastHint', () => {
 describe('landProductLocations', () => {
   it.each([
     // Grids whose own code is not where the zone's ZFP is.
-    ['SJU', ['PR']],
-    ['AFG', ['WCZ', 'NSB', 'AFG']],
+    ['SJU', undefined, ['PR']],
+    ['AFG', undefined, ['WCZ', 'NSB', 'AFG']],
     // Offices that file no ZFP.
-    ['PQE', []],
-    ['PQW', []],
+    ['PQE', undefined, []],
+    ['PQW', undefined, []],
+    // Guam ZFP carries GUZ001 and MPZ001-MPZ003 only; MPZ004-MPZ007 are excluded.
+    ['GUM', 'GUZ001', ['GUM']],
+    ['GUM', 'MPZ001', ['GUM']],
+    ['GUM', 'MPZ003', ['GUM']],
+    ['GUM', 'MPZ004', []],
+    ['GUM', 'MPZ005', []],
+    ['GUM', 'MPZ006', []],
+    ['GUM', 'MPZ007', []],
     // Every other grid is its own location.
-    ['SEW', ['SEW']],
-    ['AER', ['AER']],
-    ['ALU', ['ALU']],
-    ['GUM', ['GUM']],
-    ['PPG', ['PPG']],
-  ])('files the ZFP of grid %s under %j', (grid, locations) => {
-    expect(landProductLocations(grid)).toEqual(locations);
+    ['SEW', undefined, ['SEW']],
+    ['AER', undefined, ['AER']],
+    ['ALU', undefined, ['ALU']],
+    ['GUM', undefined, ['GUM']],
+    ['PPG', 'ASZ001', ['PPG']],
+  ])('files the ZFP of grid %s (zone %s) under %j', (grid, zoneId, locations) => {
+    expect(landProductLocations(grid, zoneId)).toEqual(locations);
+  });
+});
+
+describe('hasLandForecastGrid', () => {
+  it.each([
+    ['ASZ001', 'PPG', false],
+    ['ASZ002', 'PPG', false],
+    ['ASZ003', 'PPG', false],
+    ['ASZ004', 'PPG', false],
+    ['ASZ001', undefined, false],
+    ['MHZ002', 'PQE', false],
+    ['FMZ001', 'PQE', false],
+    ['FMZ021', 'PQW', false],
+    ['PWZ001', 'PQW', false],
+    ['MPZ005', 'GUM', false],
+    ['MPZ006', 'GUM', false],
+    ['MPZ007', 'GUM', false],
+    ['MPZ004', 'GUM', true],
+    ['MPZ003', 'GUM', true],
+    ['GUZ001', 'GUM', true],
+    ['PRZ001', 'SJU', true],
+    ['WAZ315', 'SEW', true],
+  ])('%s (grid %s) → %s', (zoneId, grid, expected) => {
+    expect(hasLandForecastGrid(zoneId, grid)).toBe(expected);
+  });
+});
+
+describe('gridlessLandForecastHint', () => {
+  it.each(['ASZ001', 'ASZ002', 'ASZ003', 'ASZ004'])(
+    'names PPG ZFP then nws_search_alerts for %s',
+    (zoneId) => {
+      expect(gridlessLandForecastHint(zoneId)).toBe(
+        `Call nws_get_office_discussion with sections ["${zoneId}"] and office "PPG" with product_type "ZFP". For active hazards at this location, use nws_search_alerts with zone "${zoneId}".`,
+      );
+    },
+  );
+
+  it.each(['MPZ005', 'MPZ006', 'MPZ007', 'FMZ033', ''])('returns undefined for %s', (zoneId) => {
+    expect(gridlessLandForecastHint(zoneId)).toBeUndefined();
   });
 });
 
@@ -193,14 +242,43 @@ describe('landForecastHint', () => {
     expect(landForecastHint('PRZ001', 'SJU', undefined)).toBe(ZFP);
   });
 
-  it.each([
-    ['no grid', undefined],
-    ['a grid that files no ZFP', 'PQE'],
-  ])('names the point alone with %s, and nothing without one', (_label, grid) => {
-    expect(landForecastHint('PRZ001', grid, point)).toBe(
+  it('names the point alone when grid is undefined, and nothing without a point', () => {
+    expect(landForecastHint('PRZ001', undefined, point)).toBe(
       'Call nws_get_forecast with latitude 18.4 and longitude -66.05, a point inside PRZ001, for its point forecast, which NWS usually serves.',
     );
-    expect(landForecastHint('PRZ001', grid, undefined)).toBeUndefined();
+    expect(landForecastHint('PRZ001', undefined, undefined)).toBeUndefined();
+  });
+
+  it('names PPG ZFP then alerts for ASZ001–ASZ004, omitting point forecast even if point passed', () => {
+    const expected =
+      'Call nws_get_office_discussion with sections ["ASZ001"] and office "PPG" with product_type "ZFP". The zone\'s text forecast is usually a segment of its office\'s Zone Forecast Product. For active hazards, use nws_search_alerts with zone "ASZ001".';
+    expect(landForecastHint('ASZ001', 'PPG', point)).toBe(expected);
+    expect(landForecastHint('ASZ001', 'PPG', undefined)).toBe(expected);
+  });
+
+  it.each([
+    ['MHZ002', 'PQE'],
+    ['FMZ021', 'PQW'],
+    ['PWZ001', 'PQW'],
+    ['MPZ005', 'GUM'],
+    ['MPZ006', 'GUM'],
+    ['MPZ007', 'GUM'],
+  ])(
+    'names alerts alone for gridless no-ZFP zone %s (%s), with or without a point',
+    (zone, grid) => {
+      const expected = `Use nws_search_alerts with zone "${zone}" for active hazards in this zone.`;
+      expect(landForecastHint(zone, grid, point)).toBe(expected);
+      expect(landForecastHint(zone, grid, undefined)).toBe(expected);
+    },
+  );
+
+  it('names point forecast alone for MPZ004 (gridded, omitted from GUM ZFP), with or without geometry', () => {
+    expect(landForecastHint('MPZ004', 'GUM', { latitude: 16.3504, longitude: 145.6788 })).toBe(
+      'Call nws_get_forecast with latitude 16.3504 and longitude 145.6788, a point inside MPZ004, for its point forecast, which NWS usually serves.',
+    );
+    expect(landForecastHint('MPZ004', 'GUM', undefined)).toBe(
+      'Call nws_get_forecast with coordinates inside MPZ004 for its point forecast, which NWS usually serves.',
+    );
   });
 
   it('names each of several locations, to try in turn', () => {

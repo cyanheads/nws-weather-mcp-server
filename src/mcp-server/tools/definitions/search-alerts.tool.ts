@@ -7,7 +7,16 @@
 import { type Context, tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { decodeCursor, encodeCursor, escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { type AlertSearchResult, getNwsService } from '@/services/nws/nws-service.js';
+import {
+  type AlertEventResolution,
+  type EventTermRewrite,
+  eventTerms,
+  matchesEventTerm,
+  matchesEventTerms,
+  normalizeEventTerm,
+  resolveAlertEventTerms,
+} from '@/services/nws/alert-events.js';
+import { getNwsService } from '@/services/nws/nws-service.js';
 import type { Alert } from '@/services/nws/types.js';
 import { withCallDeadline } from '@/services/upstream/call-deadline.js';
 import { alertMarkdownLines, alertOutputSchema, toAlertOutput } from '../alert-output.js';
@@ -133,6 +142,8 @@ const MARINE_AREA_CODES = [
   'SL',
 ] as const;
 
+const MARINE_AREA_CODE_SET: ReadonlySet<string> = new Set(MARINE_AREA_CODES);
+
 /** Valid area codes: US states, DC, territories, and marine areas. */
 const VALID_AREA_CODES = new Set([
   // States + DC
@@ -232,12 +243,12 @@ function nonEmpty<T>(values: T[] | undefined): T[] | undefined {
 }
 
 /**
- * Trim free-text event terms and drop blanks, so the terms the service filters on
- * are exactly the terms `describeFilters()` echoes back (issue #30). An array of
- * nothing but blanks is unset.
+ * Trim free-text event terms, collapse internal whitespace runs to one space, and
+ * drop blanks, so the terms the service filters on are the terms `describeFilters()`
+ * echoes back (issues #30, #121). An array of nothing but blanks is unset.
  */
 function normalizeEventFilter(events: string[] | undefined): string[] | undefined {
-  return nonEmpty(events?.map((event) => event.trim()).filter((event) => event.length > 0));
+  return nonEmpty(events?.map(normalizeEventTerm).filter((event) => event.length > 0));
 }
 
 /** Trim and upper-case a list of codes, dropping blanks and repeats; a list left empty is unset. */
@@ -549,7 +560,7 @@ const searchAlertsInputSchema = z.object({
     .array(z.string())
     .optional()
     .describe(
-      'Filter to specific event types (e.g., ["Tornado Warning"]). Matches are case-insensitive and partial, so "tornado" matches both "Tornado Warning" and "Tornado Watch". Use nws_list_alert_types to discover valid names.',
+      'Filter to specific event types (e.g., ["Tornado Warning"]). Matches are case-insensitive and partial, so "tornado" matches both "Tornado Warning" and "Tornado Watch". Internal whitespace collapses; common plurals and retired NWS event names (e.g., Wind Chill, Excessive Heat, Hard Freeze) are rewritten to current names and disclosed in notice, and any term matching no NWS event type is named in notice. Use nws_list_alert_types to discover valid names.',
     ),
   severity: z
     .array(z.enum(['Extreme', 'Severe', 'Moderate', 'Minor', 'Unknown']))
@@ -625,6 +636,7 @@ function describeWindow(window: { end?: string | undefined; start?: string | und
 /** What one page of a search hands back to the handler. */
 interface SearchPage {
   readonly alerts: readonly Alert[];
+  readonly appliedFilters: string;
   readonly nextCursor?: string | undefined;
   /** The page's own notice, composed after the limit clamp. */
   readonly notice?: string | undefined;
@@ -657,24 +669,24 @@ function unnamedZones({ zone, zones }: SearchFilters, alerts: readonly Alert[]):
  * answer leaves open. NWS ignores a code it has no zone for without a sign, so a code
  * no returned alert names is a quiet zone, a county whose alerts name only the forecast
  * zones in it, or no zone at all (issue #98).
- * `search` answers with every alert it returned, before a page is cut from them, or
- * undefined when no request could match one. A search that can take more than one
- * request runs whole under the shared call deadline.
+ * Any search that can make more than one request runs whole under the shared 55-second
+ * call deadline, passing `callerSignal` so best-effort side reads degrade on deadline
+ * expiry while caller cancellation propagates.
  */
-async function searchCheckingZones<T extends AlertSearchResult | undefined>(
+async function runWithZoneCheck<T extends { readonly alerts: readonly Alert[] }>(
   filters: SearchFilters,
   isFirstPage: boolean,
-  search: (callCtx: Context) => Promise<T>,
+  needsDeadline: boolean,
+  search: (callCtx: Context, callerSignal: AbortSignal) => Promise<T>,
   ctx: Context,
 ): Promise<{ openZones: OpenZones | undefined; result: T }> {
   const checksZones = isFirstPage && searchedCodes(filters.zone, filters.zones).length > 0;
-  const resolvesEvents = isWindowed(filters) && filters.event !== undefined;
-  if (!checksZones && !resolvesEvents) {
-    return { result: await search(ctx), openZones: undefined };
+  if (!checksZones && !needsDeadline) {
+    return { result: await search(ctx, ctx.signal), openZones: undefined };
   }
   return await withCallDeadline(ctx, async (deadlineCtx, callerSignal) => {
-    const result = await search(deadlineCtx);
-    const codes = checksZones ? unnamedZones(filters, result?.alerts ?? []) : [];
+    const result = await search(deadlineCtx, callerSignal);
+    const codes = checksZones ? unnamedZones(filters, result.alerts) : [];
     if (codes.length === 0) return { result, openZones: undefined };
     const lookup = await getNwsService().lookUpZones(codes, deadlineCtx, callerSignal);
     if (lookup.status === 'unread') return { result, openZones: { codes, reason: 'unchecked' } };
@@ -708,70 +720,164 @@ function openZonesNotice({ codes, reason }: OpenZones, hasAlerts: boolean): stri
 
 /** Whether a zone code is a forecast or fire zone on land, the kind that misses county alerts. */
 function isLandZoneCode(code: string): boolean {
-  return code[2] === 'Z' && !MARINE_AREA_CODES.some((area) => code.startsWith(area));
+  return code[2] === 'Z' && !MARINE_AREA_CODE_SET.has(code.slice(0, 2));
+}
+
+/** Most land forecast or fire zone codes named verbatim in a county-gap notice. */
+const MAX_NAMED_LAND_ZONES = 10;
+/** Prefix shown ahead of the remainder count when a search names more than `MAX_NAMED_LAND_ZONES`. */
+const NAMED_LAND_ZONES_PREFIX = 5;
+
+/** Searched zone codes excluding codes confirmed unknown by `/zones`; unchecked codes stay. */
+function knownZoneCodes(
+  { zone, zones }: SearchFilters,
+  openZones: OpenZones | undefined,
+): string[] {
+  const searched = searchedCodes(zone, zones);
+  if (openZones?.reason !== 'unknown') return searched;
+  const unknown = new Set(openZones.codes);
+  return searched.filter((code) => !unknown.has(code));
+}
+
+/** Format land forecast/fire zone codes for a county-gap notice, capping verbatim lists at 10. */
+function formatLandZoneList(landZones: readonly string[]): string {
+  if (landZones.length <= MAX_NAMED_LAND_ZONES) return landZones.join(', ');
+  const rest = landZones.length - NAMED_LAND_ZONES_PREFIX;
+  return `${landZones.slice(0, NAMED_LAND_ZONES_PREFIX).join(', ')}, and ${rest} more forecast or fire zone codes`;
 }
 
 /**
- * Whether a search by `codes` can miss an alert issued by county, which NWS does not match to
- * the forecast or fire zones in that county: it holds a zone on land and no county code of its
- * state. A county code of another state covers none of that zone.
+ * Notice for land forecast or fire zone codes (`Z`, non-marine) not confirmed unknown:
+ * NWS does not match alerts issued by county (such as a Flood Warning) to those codes,
+ * so the notice names them specifically without claiming county alerts are absent from
+ * the overall result. When a known county code of the same state is also in `zones`,
+ * qualifies the advice with "if it is not already in zones" (issue #119).
  */
-function missesCountyAlerts(codes: readonly string[]): boolean {
+function countyGapNotice(
+  codes: readonly string[],
+  includeCountySources: boolean,
+): string | undefined {
+  const landZones = codes.filter(isLandZoneCode);
+  if (landZones.length === 0) return;
   const countyStates = new Set(
     codes.filter((code) => code[2] === 'C').map((code) => code.slice(0, 2)),
   );
-  return codes.some((code) => isLandZoneCode(code) && !countyStates.has(code.slice(0, 2)));
+  const hasSameStateCounty = landZones.some((code) => countyStates.has(code.slice(0, 2)));
+  const list = formatLandZoneList(landZones);
+  const verb = landZones.length === 1 ? 'does' : 'do';
+  const target = hasSameStateCounty
+    ? `${landZones.length === 1 ? 'its' : "each zone's"} county code as well if it is not already in zones`
+    : `${landZones.length === 1 ? 'its county code' : 'their county codes'} as well`;
+  const sources = includeCountySources
+    ? ' (county in the nws_get_forecast location or in an nws_find_stations row)'
+    : '';
+  return `${list} ${verb} not cover alerts issued by county, such as a Flood Warning: search ${target}${sources}.`;
 }
 
-/** What an empty search by `codes` leaves out; undefined when it leaves nothing out. */
-function countyGap(codes: readonly string[]): string | undefined {
-  if (!missesCountyAlerts(codes)) return;
-  return 'That does not cover alerts issued by county, such as a Flood Warning, which a forecast or fire zone code misses: search the county code as well (county in the nws_get_forecast location or in an nws_find_stations row).';
-}
-
-/**
- * The same gap beside alerts a first page did return, where a watch or advisory for the zone
- * would otherwise read as all there is. Judged on the codes NWS has a zone for.
- */
-function countyGapBesideAlerts(
-  { zone, zones }: SearchFilters,
-  openZones: OpenZones | undefined,
-): string | undefined {
-  const unknown = openZones?.reason === 'unknown' ? openZones.codes : [];
-  if (!missesCountyAlerts(searchedCodes(zone, zones).filter((code) => !unknown.includes(code)))) {
-    return;
+/** Disclosure for retired-name or plural `event` rewrites performed on page 1. */
+function eventRewriteNotice(rewrites: readonly EventTermRewrite[]): string | undefined {
+  const [single, second] = rewrites;
+  if (!single) return;
+  const formatTarget = (rewrite: EventTermRewrite) =>
+    rewrite.targets && rewrite.targets.length > 1 ? quotedList(rewrite.targets) : `"${rewrite.to}"`;
+  if (!second) {
+    const target = formatTarget(single);
+    return single.reason === 'retired'
+      ? `NWS replaced "${single.from}" with ${target}; searched ${target} instead.`
+      : `Event term "${single.from}" is not an NWS event name; searched ${target} instead.`;
   }
-  return 'Alerts issued by county, such as a Flood Warning, are not among these: search the county code as well.';
+  const items = rewrites.map(
+    (rewrite) =>
+      `"${rewrite.from}" to ${formatTarget(rewrite)}${rewrite.reason === 'retired' ? ' (retired NWS name)' : ''}`,
+  );
+  return `Rewrote event terms: ${items.join(', ')}.`;
+}
+
+/** Disclosure for `event` terms confirmed to match no NWS event type in `/alerts/types`. */
+function unmatchedEventsNotice(
+  unmatched: readonly string[],
+  mode: 'active' | 'window',
+  allUnmatched: boolean,
+  hasOpenZones: boolean,
+): string | undefined {
+  if (unmatched.length === 0) return;
+  const list = quotedList(unmatched);
+  if (allUnmatched) {
+    const suffix = hasOpenZones
+      ? ''
+      : mode === 'window'
+        ? ', so no message can match'
+        : ', so no active alert can match';
+    return `No NWS alert event type matches ${list}${suffix}. Use nws_list_alert_types to find valid event names.`;
+  }
+  const pronoun = unmatched.length === 1 ? 'that term' : 'those terms';
+  return `No NWS alert event type matches ${list}, so this result says nothing about ${pronoun}. Use nws_list_alert_types to find valid event names.`;
+}
+
+/** Disclosure when zero-match `event` terms could not be checked against `/alerts/types`. */
+function uncheckedEventsNotice(terms: readonly string[]): string | undefined {
+  if (terms.length === 0) return;
+  const [noun, those, it] =
+    terms.length === 1 ? ['term', 'that term', 'it'] : ['terms', 'those terms', 'them'];
+  return `Event ${noun} ${quotedList(terms)} returned no active alerts and could not be checked against the NWS alert event list: that may mean a misspelled, plural, or retired event name rather than an all-clear for ${those}. Search again in a few seconds or use nws_list_alert_types to verify ${it}.`;
+}
+
+/** Combined page-1 notice for `event` rewrites, unmatched terms, or unchecked terms. */
+function eventResolutionNotice(
+  resolution: AlertEventResolution | undefined,
+  uncheckedEvents: readonly string[] | undefined,
+  mode: 'active' | 'window',
+  hasOpenZones: boolean,
+): string | undefined {
+  if (uncheckedEvents?.length) return uncheckedEventsNotice(uncheckedEvents);
+  if (!resolution) return;
+  return composeNotice(
+    eventRewriteNotice(resolution.rewrites),
+    unmatchedEventsNotice(
+      resolution.unmatched,
+      mode,
+      resolution.matchedTerms.length === 0,
+      hasOpenZones,
+    ),
+  );
 }
 
 /**
- * What a first page that returned nothing says beside the notice for its open zones.
- * "No alerts matched" is said only of the codes NWS has a zone for, so a search
- * whose every code is unknown says nothing here, and one whose codes went unchecked
- * says only that nothing was returned. Either way a search by land forecast or fire
- * zones alone also says what it cannot find.
+ * What a first page that returned nothing says beside open-zone and event notices.
+ * "matched" is said only of zone codes NWS has a zone for and event terms that match
+ * an NWS event type: if every zone code is unknown or every event term is unmatched,
+ * this sentence (and any county-gap note) is omitted. If any zone code or event term
+ * went unchecked, it says only that nothing was returned.
  */
 function emptyPageNotice(
   subject: string,
   filters: SearchFilters,
   guidance: string,
   openZones: OpenZones | undefined,
+  resolution?: AlertEventResolution,
+  uncheckedEvents?: readonly string[],
 ): string | undefined {
-  const searched = searchedCodes(filters.zone, filters.zones);
-  if (openZones?.reason !== 'unknown') {
-    const outcome = openZones ? 'were returned for' : 'matched';
-    return composeNotice(
-      `No ${subject} ${outcome}: ${describeFilters(filters)}.`,
-      countyGap(searched),
-      guidance,
-    );
+  const knownCodes = knownZoneCodes(filters, openZones);
+  const allZonesUnknown = openZones?.reason === 'unknown' && knownCodes.length === 0;
+  const allEventsUnmatched =
+    resolution !== undefined &&
+    resolution.unmatched.length > 0 &&
+    resolution.matchedTerms.length === 0;
+  if (allZonesUnknown || allEventsUnmatched) return;
+
+  let matchedFilters = filters;
+  if (openZones?.reason === 'unknown' && filters.zones) {
+    matchedFilters = { ...matchedFilters, zones: knownCodes };
   }
-  const zones = filters.zones?.filter((code) => !openZones.codes.includes(code));
-  if (!zones?.length) return;
-  // A county code NWS has no zone for covers nothing, so the gap is judged on the rest.
+  if (resolution && resolution.unmatched.length > 0 && filters.event) {
+    matchedFilters = { ...matchedFilters, event: [...resolution.matchedTerms] };
+  }
+
+  const hasUnchecked = openZones?.reason === 'unchecked' || Boolean(uncheckedEvents?.length);
+  const outcome = hasUnchecked ? 'were returned for' : 'matched';
   return composeNotice(
-    `No ${subject} matched: ${describeFilters({ ...filters, zones })}.`,
-    countyGap(zones),
+    `No ${subject} ${outcome}: ${describeFilters(matchedFilters)}.`,
+    countyGapNotice(knownCodes, true),
     guidance,
   );
 }
@@ -787,31 +893,76 @@ async function activePage(
   limit: number,
   ctx: Context,
 ): Promise<SearchPage> {
-  const { result, openZones } = await searchCheckingZones(
+  const service = getNwsService();
+  const isFirstPage = continuation === undefined;
+  const { result, openZones } = await runWithZoneCheck(
     filters,
-    continuation === undefined,
-    (callCtx) => getNwsService().searchAlerts(filters, callCtx),
+    isFirstPage,
+    isFirstPage && filters.event !== undefined,
+    async (callCtx, callerSignal) => {
+      const fetched = await service.searchAlerts(filters, callCtx);
+      if (!isFirstPage || filters.event === undefined) {
+        return { alerts: fetched.alerts, effectiveFilters: filters };
+      }
+      const zeroMatchTerms = filters.event.filter((term) => {
+        const lower = term.toLowerCase();
+        return !fetched.alerts.some((alert) => matchesEventTerm(alert.event, lower));
+      });
+      if (zeroMatchTerms.length === 0) {
+        return { alerts: fetched.alerts, effectiveFilters: filters };
+      }
+      const catalog = await service.lookUpAlertTypes(callCtx, callerSignal);
+      if (catalog.status === 'unread') {
+        return {
+          alerts: fetched.alerts,
+          effectiveFilters: filters,
+          uncheckedEvents: zeroMatchTerms,
+        };
+      }
+      const resolution = resolveAlertEventTerms(filters.event, catalog.types);
+      const effectiveFilters: SearchFilters = {
+        ...filters,
+        event: [...resolution.effectiveTerms],
+      };
+      const alerts =
+        resolution.rewrites.length > 0
+          ? (fetched.unfilteredAlerts ?? fetched.alerts).filter((alert) =>
+              matchesEventTerms(alert.event, eventTerms(resolution.matchedTerms)),
+            )
+          : fetched.alerts;
+      return { alerts, effectiveFilters, resolution };
+    },
     ctx,
   );
+
+  const effectiveFilters = result.effectiveFilters;
   // The service collapses upstream duplicates on id (issue #36), so this is a
   // distinct-alert count, which is what `totalCount` reports.
   const total = result.alerts.length;
-  const appliedFilters = describeFilters(filters);
+  const appliedFilters = describeFilters(effectiveFilters);
   const offset = continuation?.offset ?? 0;
   const alerts = result.alerts.slice(offset, offset + limit);
   const nextCursor =
-    offset + limit < total ? encodeCursor({ offset: offset + limit, limit, filters }) : undefined;
+    offset + limit < total
+      ? encodeCursor({ offset: offset + limit, limit, filters: effectiveFilters })
+      : undefined;
 
   let notice: string | undefined;
-  if (total === 0 && continuation && searchedCodes(filters.zone, filters.zones).length > 0) {
+  if (
+    total === 0 &&
+    continuation &&
+    searchedCodes(effectiveFilters.zone, effectiveFilters.zones).length > 0
+  ) {
     // No lookup ran, so "matched" would claim more than this page knows of its codes.
     notice = `No active alerts were returned for: ${appliedFilters}. The alerts earlier pages matched are no longer active. Zone codes are checked on a first page only, so call again with those filters and no cursor before reading this as an all-clear.`;
   } else if (total === 0) {
     notice = emptyPageNotice(
       'active alerts',
-      filters,
+      effectiveFilters,
       'Try a broader area, remove severity or event filters, or use nws_list_alert_types to verify event names.',
       openZones,
+      result.resolution,
+      result.uncheckedEvents,
     );
   } else if (nextCursor) {
     notice = `Returning ${alerts.length} of ${total} matching alerts. Pass nextCursor back as cursor for the next page. Alerts are contiguous within this response only — every call re-fetches the active-alert feed, so a continued page covers the collection as it stands at that moment, and alerts issued or expired in between can shift entries across the page boundary. Duplicate alerts are collapsed on id within each fetch, so the same id arriving on two pages means the active set moved between calls, not that one alert was returned twice.`;
@@ -824,11 +975,22 @@ async function activePage(
   }
   return {
     alerts,
+    appliedFilters,
     totalCount: total,
     nextCursor,
     notice: composeNotice(
       openZones && openZonesNotice(openZones, total > 0),
-      !continuation && total > 0 ? countyGapBesideAlerts(filters, openZones) : undefined,
+      isFirstPage
+        ? eventResolutionNotice(
+            result.resolution,
+            result.uncheckedEvents,
+            'active',
+            Boolean(openZones),
+          )
+        : undefined,
+      isFirstPage && total > 0
+        ? countyGapNotice(knownZoneCodes(effectiveFilters, openZones), false)
+        : undefined,
       notice,
     ),
   };
@@ -854,7 +1016,7 @@ async function windowPage(
   ctx: Context,
 ): Promise<SearchPage> {
   const service = getNwsService();
-  const appliedFilters = describeFilters(filters);
+  const isFirstPage = keyset === undefined;
   const { cutoff, notice: retention } = checkRetention(filters.start, {
     kept: 'alert messages',
     lost: 'messages issued',
@@ -865,38 +1027,49 @@ async function windowPage(
   // `readCursor` holds `seen` to MAX_CARRIED_IDS, so a page holds at least one.
   const pageSize = Math.min(limit, MAX_UPSTREAM_LIMIT - 1 - seen.size);
 
-  const fetchWindow = async (callCtx: Context): Promise<AlertSearchResult | undefined> => {
-    // `/alerts` matches an event by its exact name, so each term resolves to the
-    // type names it matches in part. A term that matches none must not reach NWS
-    // as an empty filter, which would widen the search to every message.
-    const eventTypes =
-      filters.event && (await service.matchAlertEventTypes(filters.event, callCtx));
-    if (eventTypes?.length === 0) return undefined;
-
-    return service.searchAlertWindow(
-      {
-        ...filters,
-        event: eventTypes,
-        end: keyset?.sent ?? filters.end,
-        limit: seen.size + pageSize + 1,
-      },
-      callCtx,
-    );
-  };
-
-  const { result, openZones } = await searchCheckingZones(
+  const { result, openZones } = await runWithZoneCheck(
     filters,
-    keyset === undefined,
-    fetchWindow,
+    isFirstPage,
+    filters.event !== undefined,
+    async (callCtx) => {
+      // `/alerts` matches an event by its exact name, so each term resolves against
+      // `/alerts/types` (including retired renames and verified plurals). A search
+      // whose every term is unmatched must not reach `/alerts` as an empty filter,
+      // which would widen the search to every message.
+      let effectiveFilters = filters;
+      let resolution: AlertEventResolution | undefined;
+      if (filters.event !== undefined) {
+        const types = await service.listAlertTypes(callCtx);
+        resolution = resolveAlertEventTerms(filters.event, types);
+        effectiveFilters = { ...filters, event: [...resolution.effectiveTerms] };
+        if (resolution.matchedTypes.length === 0) {
+          return { alerts: [], effectiveFilters, resolution, skippedWindow: true };
+        }
+      }
+      const fetched = await service.searchAlertWindow(
+        {
+          ...effectiveFilters,
+          event: resolution?.matchedTypes,
+          end: keyset?.sent ?? effectiveFilters.end,
+          limit: seen.size + pageSize + 1,
+        },
+        callCtx,
+      );
+      return { alerts: fetched.alerts, effectiveFilters, resolution, skippedWindow: false };
+    },
     ctx,
   );
-  if (!result) {
+
+  const effectiveFilters = result.effectiveFilters;
+  const appliedFilters = describeFilters(effectiveFilters);
+  if (result.skippedWindow) {
     return {
       alerts: [],
+      appliedFilters,
       notice: composeNotice(
         retention,
         openZones && openZonesNotice(openZones, false),
-        `No NWS alert event type matches event=${filters.event?.join(', ')}${openZones ? '' : ', so no message can match'}. Use nws_list_alert_types to find valid event names.`,
+        eventResolutionNotice(result.resolution, undefined, 'window', Boolean(openZones)),
       ),
     };
   }
@@ -919,7 +1092,7 @@ async function windowPage(
       nextCursor = encodeCursor({
         offset: 0,
         limit,
-        filters,
+        filters: effectiveFilters,
         keyset: { sent: boundary, ids: compactIds(carried) },
       });
       pageNotice = `${returning}; older messages in this window remain. Pass nextCursor back as cursor for the next page, which picks up where this one ends; a walk returns each message once.`;
@@ -931,18 +1104,25 @@ async function windowPage(
       ? `No alert messages remain past the previous page for: ${appliedFilters}. NWS keeps alert messages for 7 days, back to ${cutoff}; any that aged out since that page are gone.`
       : emptyPageNotice(
           'alert messages',
-          filters,
+          effectiveFilters,
           `${keptSince}Widen the window or remove filters, or omit start and end to search the alerts active now.`,
           openZones,
+          result.resolution,
         );
   }
   return {
     alerts,
+    appliedFilters,
     nextCursor,
     notice: composeNotice(
       retention,
       openZones && openZonesNotice(openZones, alerts.length > 0),
-      !keyset && alerts.length > 0 ? countyGapBesideAlerts(filters, openZones) : undefined,
+      isFirstPage
+        ? eventResolutionNotice(result.resolution, undefined, 'window', Boolean(openZones))
+        : undefined,
+      isFirstPage && alerts.length > 0
+        ? countyGapNotice(knownZoneCodes(effectiveFilters, openZones), false)
+        : undefined,
       pageNotice,
     ),
   };
@@ -1056,7 +1236,7 @@ export const searchAlertsTool = tool('nws_search_alerts', {
       .string()
       .optional()
       .describe(
-        'Guidance when the requested limit exceeded the page cap, when no alerts matched (echoes applied filters and suggests how to broaden), when NWS has no current zone with a searched code or the code could not be checked (the result is then no all-clear for it), when matches remain beyond this page, when the supplied cursor points past the end of the match set, or when a window starts before the 7 days NWS keeps alert messages for.',
+        'Guidance when the requested limit exceeded the page cap, when no alerts matched (echoes applied filters and suggests how to broaden), when NWS has no current zone with a searched code or the code could not be checked (the result is then no all-clear for it), when searched land forecast or fire zone codes do not cover county alerts, when an event term was rewritten from a plural or retired NWS name, matched no NWS event type, or could not be checked, when matches remain beyond this page, when the supplied cursor points past the end of the match set, or when a window starts before the 7 days NWS keeps alert messages for.',
       ),
   },
 
@@ -1133,7 +1313,7 @@ export const searchAlertsTool = tool('nws_search_alerts', {
     const page = windowed
       ? await windowPage(filters, continuation?.keyset, effectiveLimit, ctx)
       : await activePage(filters, continuation, effectiveLimit, ctx);
-    const appliedFilters = describeFilters(filters);
+    const appliedFilters = page.appliedFilters;
 
     ctx.log.info('Alerts search completed', {
       windowed,

@@ -87,12 +87,12 @@ export const findStationsTool = tool('nws_find_stations', {
   }),
 
   // Result-set context for the agent — total available stations (pre-limit), returned count,
-  // continuation token, and empty-result guidance.
+  // continuation token, and empty-result or Alaska fallback guidance.
   enrichment: {
     totalCount: z
       .number()
       .describe(
-        'Total observation stations available near this location before the page limit was applied — NOT the number returned in this page, which is shown. Same value on every page of one query; compare it against shown to tell whether stations were withheld.',
+        'Total observation stations available near this location before the page limit was applied (or total Alaska airport stations when an Alaska grid cell lists none) — NOT the number returned in this page, which is shown. Same value on every page of one query; compare it against shown to tell whether stations were withheld.',
       ),
     shown: z.number().describe('Number of stations returned in this page'),
     nextCursor: z
@@ -117,7 +117,7 @@ export const findStationsTool = tool('nws_find_stations', {
       .string()
       .optional()
       .describe(
-        'Guidance when the requested limit exceeded the page cap, when no stations were found near the requested coordinates, when stations remain beyond this page, or when the supplied cursor points past the end of the list.',
+        'Guidance when an Alaska grid cell listed no stations and Alaska airport stations were used instead, when the requested limit exceeded the page cap, when no stations were found near the requested coordinates, when stations remain beyond this page, or when the supplied cursor points past the end of the list.',
       ),
   },
 
@@ -166,6 +166,10 @@ export const findStationsTool = tool('nws_find_stations', {
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
       ...clamp?.fields,
     });
+    const alaskaNotice =
+      result.alaskaFallback && totalCount > 0
+        ? 'NWS listed no observation stations for this Alaska grid cell; showing Alaska airport stations by distance.'
+        : undefined;
     let pageNotice: string | undefined;
     if (totalCount === 0) {
       pageNotice = `No observation stations found near (${input.latitude}, ${input.longitude}). Points beyond the NWS forecast grid (open waters and some remote islands) have no assigned stations — try coordinates on or near the coast of a US state or territory.`;
@@ -174,7 +178,7 @@ export const findStationsTool = tool('nws_find_stations', {
     } else if (cursor && stations.length === 0) {
       pageNotice = `The cursor points past the end of the ${totalCount} stations near (${input.latitude}, ${input.longitude}). Call again without a cursor to restart from the nearest station.`;
     }
-    const notice = composeNotice(clamp?.notice, pageNotice);
+    const notice = composeNotice(alaskaNotice, clamp?.notice, pageNotice);
     if (notice) ctx.enrich.notice(notice);
 
     return { stations };

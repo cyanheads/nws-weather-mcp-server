@@ -121,12 +121,51 @@ const ZFP_LOCATIONS: ReadonlyMap<string, readonly string[]> = new Map([
   ['PQW', []],
 ]);
 
+/** Northern Mariana Islands zones outside Guam's ZFP (`GUZ001-MPZ001>003`). */
+const NO_ZFP_LAND_ZONES: ReadonlySet<string> = new Set(['MPZ004', 'MPZ005', 'MPZ006', 'MPZ007']);
+
+/** American Samoa public forecast zones: covered by the `PPG` ZFP, with no forecast grid. */
+const AMERICAN_SAMOA_LAND_ZONES: ReadonlySet<string> = new Set([
+  'ASZ001',
+  'ASZ002',
+  'ASZ003',
+  'ASZ004',
+]);
+
+/** Land forecast grids where NWS serves no gridded point forecast. */
+const GRIDLESS_LAND_GRIDS: ReadonlySet<string> = new Set(['PPG', 'PQE', 'PQW']);
+
+/** Individual land zones under a gridded office (`GUM`) that have no forecast grid. */
+const GRIDLESS_LAND_ZONES: ReadonlySet<string> = new Set(['MPZ005', 'MPZ006', 'MPZ007']);
+
+/**
+ * Whether NWS serves a gridded point forecast (`nws_get_forecast`) inside `zoneId`.
+ * American Samoa (`ASZ001`–`ASZ004` / `PPG`), Micronesia/Marshall Islands/Palau
+ * (`PQE`, `PQW`), and the northern Marianas (`MPZ005`–`MPZ007`) lack a forecast grid.
+ */
+export function hasLandForecastGrid(zoneId: string, gridIdentifier: string | undefined): boolean {
+  if (AMERICAN_SAMOA_LAND_ZONES.has(zoneId) || GRIDLESS_LAND_ZONES.has(zoneId)) return false;
+  if (gridIdentifier !== undefined && GRIDLESS_LAND_GRIDS.has(gridIdentifier)) return false;
+  return true;
+}
+
 /**
  * The ZFP locations that usually carry the text forecast of a land zone whose record
- * names `gridIdentifier`, most likely first; empty for an office that files no ZFP.
+ * names `gridIdentifier`, most likely first; empty for an office or zone with no ZFP.
  */
-export function landProductLocations(gridIdentifier: string): readonly string[] {
+export function landProductLocations(gridIdentifier: string, zoneId?: string): readonly string[] {
+  if (zoneId !== undefined && NO_ZFP_LAND_ZONES.has(zoneId)) return [];
   return ZFP_LOCATIONS.get(gridIdentifier) ?? [gridIdentifier];
+}
+
+/**
+ * The recovery hint for a `no_forecast_grid` land point when a Zone Forecast Product
+ * covers its zone (American Samoa `AS*` → `PPG` ZFP); `undefined` lets the contract
+ * recovery (`nws_search_alerts` alone) stand.
+ */
+export function gridlessLandForecastHint(forecastZone: string): string | undefined {
+  if (!forecastZone.startsWith('AS')) return undefined;
+  return `${productCall(forecastZone, [{ productType: 'ZFP', locations: ['PPG'] }])} For active hazards at this location, use nws_search_alerts with zone "${forecastZone}".`;
 }
 
 /** `"A"`, `"A" or "B"`, `"A", "B", or "C"`. */
@@ -168,21 +207,34 @@ export function marineForecastHint(zoneId: string, routes: readonly MarineProduc
 
 /**
  * The recovery hint for a land zone: the call for its ZFP segment, then a point inside
- * it for nws_get_forecast. A record with no location token, or of an office that files
- * no ZFP, gives the point alone, and one with no usable geometry the ZFP call alone;
- * undefined when there is neither to name.
+ * it for nws_get_forecast (or `nws_search_alerts` when the zone has no forecast grid).
+ * For a zone with a forecast grid but no ZFP (`MPZ004`), names `nws_get_forecast` alone
+ * even without geometry so it never falls back to a contract recovery naming ZFP.
+ * Returns `undefined` when an unknown record gives neither a ZFP nor a point.
  */
 export function landForecastHint(
   zoneId: string,
   gridIdentifier: string | undefined,
   point: InteriorPoint | undefined,
 ): string | undefined {
-  const locations = gridIdentifier === undefined ? [] : landProductLocations(gridIdentifier);
+  const effectiveGrid =
+    gridIdentifier ?? (AMERICAN_SAMOA_LAND_ZONES.has(zoneId) ? 'PPG' : undefined);
+  const locations = effectiveGrid === undefined ? [] : landProductLocations(effectiveGrid, zoneId);
   const product =
     locations.length > 0
       ? `${productCall(zoneId, [{ productType: 'ZFP', locations }])} The zone's text forecast is usually a segment of its office's Zone Forecast Product.`
       : undefined;
-  if (!point) return product;
+  if (!hasLandForecastGrid(zoneId, effectiveGrid)) {
+    return product
+      ? `${product} For active hazards, use nws_search_alerts with zone "${zoneId}".`
+      : `Use nws_search_alerts with zone "${zoneId}" for active hazards in this zone.`;
+  }
+  if (!point) {
+    if (product) return product;
+    return NO_ZFP_LAND_ZONES.has(zoneId)
+      ? `Call nws_get_forecast with coordinates inside ${zoneId} for its point forecast, which NWS usually serves.`
+      : undefined;
+  }
   const pointCall = `nws_get_forecast with latitude ${point.latitude} and longitude ${point.longitude}, a point inside ${zoneId}, for its point forecast, which NWS usually serves.`;
   return product ? `${product} Or call ${pointCall}` : `Call ${pointCall}`;
 }

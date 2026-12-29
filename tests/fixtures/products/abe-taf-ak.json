@@ -1,0 +1,8 @@
+{
+  "issuanceTime": "2026-12-29T11:28:00+00:00",
+  "issuingOffice": "PAFC",
+  "productCode": "TAF",
+  "productName": "Terminal Aerodrome Forecast",
+  "productText": "\n000\nFTAK31 PAFC 291128\nTAFABE\nTAF\nPABE 291128Z 2912/3012 33016KT P6SM OVC015\n      TEMPO 2912/2914 SCT015\n     FM291500 33015KT P6SM VCFG OVC007\n     FM292100 32016KT 4SM BR SCT004 OVC007=\n",
+  "wmoCollectiveId": "FTAK31"
+}

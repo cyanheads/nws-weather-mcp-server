@@ -1,0 +1,8 @@
+{
+  "issuanceTime": "2026-12-29T11:24:00+00:00",
+  "issuingOffice": "KSEW",
+  "productCode": "TAF",
+  "productName": "Terminal Aerodrome Forecast",
+  "productText": "\n000\nFTUS46 KSEW 291124\nTAFSEA\nTAF\nKSEA 291124Z 2912/3018 10008KT P6SM BKN035 OVC050\n     FM291900 10012G24KT P6SM OVC035\n     FM292100 10013G25KT P6SM -RA OVC035\n     FM300200 14008KT P6SM -SHRA OVC035\n     FM300600 13009KT P6SM OVC020=\n",
+  "wmoCollectiveId": "FTUS46"
+}

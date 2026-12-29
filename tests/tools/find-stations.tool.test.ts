@@ -19,6 +19,7 @@ vi.mock('@/services/nws/nws-service.js', () => ({
 const { findStationsTool } = await import('@/mcp-server/tools/definitions/find-stations.tool.js');
 
 const stationsResult: FindStationsResult = {
+  alaskaFallback: false,
   stations: [
     {
       stationId: 'KSEA',
@@ -173,7 +174,7 @@ describe('nws_find_stations', () => {
   });
 
   it('sets enrichment notice when no stations found', async () => {
-    mockFindStations.mockResolvedValueOnce({ stations: [] });
+    mockFindStations.mockResolvedValueOnce({ alaskaFallback: false, stations: [] });
 
     const ctx = createMockContext({ tenantId: 'test', errors: findStationsTool.errors });
     const input = findStationsTool.input.parse({ latitude: 47.6, longitude: -122.3 });
@@ -191,6 +192,7 @@ describe('nws_find_stations', () => {
     // The service returns every nearby station so the handler can offer a next
     // page; `limit` sizes the window the handler takes from that array.
     mockFindStations.mockResolvedValueOnce({
+      alaskaFallback: false,
       stations: Array.from({ length: 12 }, (_, index) => ({
         stationId: `K${index}`,
         name: `Station ${index}`,
@@ -214,8 +216,9 @@ describe('nws_find_stations', () => {
 
   describe('cursor pagination (issue #28)', () => {
     /** Build a distance-sorted station list of `count` distinguishable entries. */
-    function stationList(count: number): FindStationsResult {
+    function stationList(count: number, alaskaFallback = false): FindStationsResult {
       return {
+        alaskaFallback,
         stations: Array.from({ length: count }, (_, index) => ({
           stationId: `K${String(index).padStart(3, '0')}`,
           name: `Station ${index + 1}`,
@@ -591,6 +594,7 @@ describe('nws_find_stations', () => {
 
     it('renders null distanceKm and bearing as em-dash on both surfaces (issue #90)', async () => {
       mockFindStations.mockResolvedValueOnce({
+        alaskaFallback: false,
         stations: [
           ...stationsResult.stations,
           {
@@ -629,6 +633,104 @@ describe('nws_find_stations', () => {
       expect(text).not.toContain('null km');
     });
   });
+
+  describe('Alaska airport fallback disclosure (issue #120)', () => {
+    const ALASKA_NOTICE =
+      'NWS listed no observation stations for this Alaska grid cell; showing Alaska airport stations by distance.';
+
+    function akStations(count: number): FindStationsResult {
+      return {
+        alaskaFallback: true,
+        stations: Array.from({ length: count }, (_, index) => ({
+          stationId: `PA${String.fromCharCode(65 + Math.floor(index / 26))}${String.fromCharCode(65 + (index % 26))}`,
+          name: `Alaska Airport ${index + 1}`,
+          distance: Math.round((index + 2.7) * 10) / 10,
+          bearing: 'E',
+          elevation: { value: 42, unitCode: 'wmoUnit:m' },
+          timeZone: 'America/Anchorage',
+          county: 'AKC020',
+          forecastZone: 'AKZ701',
+        })),
+      };
+    }
+
+    it('discloses Alaska airport fallback alone on both surfaces when all stations fit one page', async () => {
+      mockFindStations.mockResolvedValueOnce(akStations(3));
+
+      const result = await runToolContract(findStationsTool, {
+        latitude: 61.2181,
+        longitude: -149.9003,
+        limit: 10,
+      });
+      const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 3,
+        shown: 3,
+        notice: ALASKA_NOTICE,
+      });
+      expect(text).toContain(ALASKA_NOTICE);
+    });
+
+    it('composes Alaska fallback notice ahead of clamp and pagination guidance', async () => {
+      mockFindStations.mockResolvedValueOnce(akStations(520));
+
+      const result = await runToolContract(findStationsTool, {
+        latitude: 61.2181,
+        longitude: -149.9003,
+        limit: 505,
+      });
+      const text = result.content.map((b) => ('text' in b ? b.text : '')).join('\n');
+      const expectedNotice = `${ALASKA_NOTICE} Requested limit 505 exceeds the per-page cap of 500; this page holds up to 500. Returning 500 of 520 nearby stations. Pass nextCursor back as cursor for the next page. Stations are contiguous within one response; the list is re-fetched on every call, so a later call can window an updated registry.`;
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 520,
+        shown: 500,
+        requestedLimit: 505,
+        effectiveLimit: 500,
+        notice: expectedNotice,
+      });
+      expect(text).toContain(expectedNotice);
+    });
+
+    it('composes Alaska fallback notice with cursor-past-end notice', async () => {
+      mockFindStations.mockResolvedValueOnce(akStations(10));
+
+      const result = await runToolContract(findStationsTool, {
+        latitude: 61.2181,
+        longitude: -149.9003,
+        cursor: encodeCursor({ offset: 20, limit: 10 }),
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 10,
+        shown: 0,
+        notice: `${ALASKA_NOTICE} The cursor points past the end of the 10 stations near (61.2181, -149.9003). Call again without a cursor to restart from the nearest station.`,
+      });
+    });
+
+    it('does not claim Alaska airport stations are shown when totalCount is 0', async () => {
+      mockFindStations.mockResolvedValueOnce({ alaskaFallback: true, stations: [] });
+
+      const result = await runToolContract(findStationsTool, {
+        latitude: 61.2181,
+        longitude: -149.9003,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+      expect(notice).toContain('No observation stations found');
+      expect(notice).not.toContain('showing Alaska airport stations');
+    });
+
+    it('describes Alaska fallback in enrichment.totalCount and enrichment.notice', () => {
+      expect(findStationsTool.enrichment?.totalCount.description).toMatch(/Alaska/i);
+      expect(findStationsTool.enrichment?.notice.description).toMatch(/Alaska/i);
+    });
+  });
 });
 
 describe('nws_find_stations with NWS_CLAMP_LIMITS=false', () => {
@@ -665,6 +767,7 @@ describe('nws_find_stations with NWS_CLAMP_LIMITS=false', () => {
 
   it('serves a limit of 500 with no clamp fields', async () => {
     mockFindStations.mockResolvedValue({
+      alaskaFallback: false,
       stations: Array.from({ length: 73 }, (_, index) => ({
         ...stationsResult.stations[0]!,
         stationId: `K${String(index).padStart(3, '0')}`,

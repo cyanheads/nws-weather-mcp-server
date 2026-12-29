@@ -16,8 +16,13 @@ import {
 import { decodeCursor, encodeCursor } from '@cyanheads/mcp-ts-core/utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MutableAlertGeometry } from '@/services/nws/interior-point.js';
-import type { AlertSearchResult, NwsService, ZoneLookup } from '@/services/nws/nws-service.js';
-import { windowAlertMessages } from '../fixtures/nws-responses.js';
+import type {
+  AlertSearchResult,
+  AlertTypeLookup,
+  NwsService,
+  ZoneLookup,
+} from '@/services/nws/nws-service.js';
+import { alertTypesCatalogResponse, windowAlertMessages } from '../fixtures/nws-responses.js';
 import { type RecordedCount, recordCounters } from '../helpers/counter-recorder.js';
 import { fakeTimeoutSignals } from '../helpers/fake-timeout-signals.js';
 
@@ -30,15 +35,17 @@ const mockSearchAlerts =
   vi.fn<(params: SearchParams, ctx: unknown) => Promise<AlertSearchResult>>();
 const mockSearchAlertWindow =
   vi.fn<(params: WindowParams, ctx: unknown) => Promise<AlertSearchResult>>();
-const mockMatchAlertEventTypes =
-  vi.fn<(terms: readonly string[], ctx: unknown) => Promise<readonly string[]>>();
+const mockListAlertTypes = vi.fn<(ctx: unknown) => Promise<readonly string[]>>();
+const mockLookUpAlertTypes =
+  vi.fn<(ctx: unknown, callerSignal: AbortSignal) => Promise<AlertTypeLookup>>();
 const mockLookUpZones = vi.fn<(codes: readonly string[]) => Promise<ZoneLookup>>();
 
 vi.mock('@/services/nws/nws-service.js', () => ({
   getNwsService: () => ({
     searchAlerts: mockSearchAlerts,
     searchAlertWindow: mockSearchAlertWindow,
-    matchAlertEventTypes: mockMatchAlertEventTypes,
+    listAlertTypes: mockListAlertTypes,
+    lookUpAlertTypes: mockLookUpAlertTypes,
     lookUpZones: mockLookUpZones,
   }),
 }));
@@ -92,7 +99,10 @@ describe('nws_search_alerts extended', () => {
   beforeEach(() => {
     mockSearchAlerts.mockReset();
     mockSearchAlertWindow.mockReset();
-    mockMatchAlertEventTypes.mockReset();
+    mockListAlertTypes.mockReset().mockResolvedValue(alertTypesCatalogResponse.eventTypes);
+    mockLookUpAlertTypes
+      .mockReset()
+      .mockResolvedValue({ status: 'read', types: alertTypesCatalogResponse.eventTypes });
     // Every code is one NWS has a zone for, unless a test answers otherwise.
     mockLookUpZones
       .mockReset()
@@ -483,7 +493,7 @@ describe('nws_search_alerts extended', () => {
 
       expect(mockSearchAlerts).toHaveBeenCalledWith(
         expect.objectContaining({ event: ['Tornado Warning'] }),
-        ctx,
+        expect.anything(),
       );
       expect(getEnrichment(ctx).appliedFilters).toBe('event=Tornado Warning');
     });
@@ -1693,7 +1703,8 @@ describe('nws_search_alerts extended', () => {
     const serviceCalls = () =>
       mockSearchAlerts.mock.calls.length +
       mockSearchAlertWindow.mock.calls.length +
-      mockMatchAlertEventTypes.mock.calls.length;
+      mockListAlertTypes.mock.calls.length +
+      mockLookUpAlertTypes.mock.calls.length;
     /** The message IDs a keyset's groups stand for: one per suffix, or the loose ID itself. */
     const carriedCount = (groups: string[][]) =>
       groups.reduce((count, group) => count + Math.max(group.length - 1, 1), 0);
@@ -1782,7 +1793,7 @@ describe('nws_search_alerts extended', () => {
 
       expect(ids(first)).toEqual([newer.id, a1.id, b1.id, loose.id, a2.id]);
       expect(windowCalls()[0]).toMatchObject({ ...WINDOW, status: 'Actual', limit: 6 });
-      expect(mockMatchAlertEventTypes).not.toHaveBeenCalled();
+      expect(mockListAlertTypes).not.toHaveBeenCalled();
       expect(decode(first.data.nextCursor)).toEqual({
         offset: 0,
         limit: 5,
@@ -2119,7 +2130,7 @@ describe('nws_search_alerts extended', () => {
         expect(surfaces.data).not.toHaveProperty('window');
         expect(mockSearchAlerts).toHaveBeenCalledTimes(1);
         expect(mockSearchAlertWindow).not.toHaveBeenCalled();
-        expect(mockMatchAlertEventTypes).not.toHaveBeenCalled();
+        expect(mockListAlertTypes).not.toHaveBeenCalled();
       },
     );
 
@@ -2354,15 +2365,13 @@ describe('nws_search_alerts extended', () => {
       });
 
       it('carries both beside an event that matches no type, sending no /alerts request', async () => {
-        mockMatchAlertEventTypes.mockResolvedValueOnce([]);
-
         const surfaces = await call({ start: EIGHT_DAYS_BACK, event: ['zzz'] });
 
-        const notice = `${RETENTION} No NWS alert event type matches event=zzz, so no message can match. Use nws_list_alert_types to find valid event names.`;
+        const notice = `${RETENTION} No NWS alert event type matches "zzz", so no message can match. Use nws_list_alert_types to find valid event names.`;
         expect(surfaces.data.alerts).toEqual([]);
         expect(surfaces.data.notice).toBe(notice);
         expect(surfaces.text).toContain(`> ${notice}`);
-        expect(mockMatchAlertEventTypes).toHaveBeenCalledWith(['zzz'], expect.anything());
+        expect(mockListAlertTypes).toHaveBeenCalledTimes(1);
         expect(mockSearchAlertWindow).not.toHaveBeenCalled();
       });
     });
@@ -2419,10 +2428,10 @@ describe('nws_search_alerts extended', () => {
         vi.restoreAllMocks();
       });
 
-      it('holds matchAlertEventTypes -> searchAlertWindow to one 55-second deadline with hop URL', async () => {
+      it('holds listAlertTypes -> searchAlertWindow to one 55-second deadline with hop URL', async () => {
         const windowUrl = 'https://api.weather.gov/alerts?event=Tornado+Warning&limit=26';
-        mockMatchAlertEventTypes.mockImplementation(
-          async (_terms, ctx) =>
+        mockListAlertTypes.mockImplementation(
+          async (ctx) =>
             new Promise((resolve, reject) => {
               const signal = (ctx as { signal: AbortSignal }).signal;
               const timer = setTimeout(() => resolve(['Tornado Warning']), 35_000);
@@ -2485,7 +2494,7 @@ describe('nws_search_alerts extended', () => {
 
       it('keeps genuine caller cancellation as RequestCancelled during the 2-hop window chain', async () => {
         const caller = new AbortController();
-        mockMatchAlertEventTypes.mockResolvedValueOnce(['Tornado Warning']);
+        mockListAlertTypes.mockResolvedValueOnce(['Tornado Warning']);
         mockSearchAlertWindow.mockImplementation(
           async (_params, ctx) =>
             new Promise((_resolve, reject) => {

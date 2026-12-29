@@ -54,6 +54,7 @@ describe('nws_get_office_discussion', () => {
       'ZFP',
       'SPS',
       'FWF',
+      'SRF',
       'CWF',
       'NSH',
       'GLF',
@@ -63,6 +64,8 @@ describe('nws_get_office_discussion', () => {
       'TWO',
       'TCP',
       'TCD',
+      'CLI',
+      'TAF',
     ] as const) {
       const input = getOfficeDiscussionTool.input.parse({ office: 'SEW', product_type: type });
       expect(input.product_type).toBe(type);
@@ -158,7 +161,14 @@ describe('nws_get_office_discussion — text product body', () => {
         match: listUrl,
         respond: () =>
           Response.json({
-            '@graph': [{ id: 'abc123', productCode: 'AFD', issuingOffice: 'KSEW' }],
+            '@graph': [
+              {
+                id: 'abc123',
+                productCode: 'AFD',
+                issuingOffice: 'KSEW',
+                issuanceTime: discussionResult.issuanceTime,
+              },
+            ],
           }),
       },
       { match: productUrl, respond: () => Response.json(product) },
@@ -171,8 +181,8 @@ describe('nws_get_office_discussion — text product body', () => {
     );
     real.initNwsService();
     mockGetOfficeDiscussion.mockReset();
-    mockGetOfficeDiscussion.mockImplementation((office, productType, ctx) =>
-      real.getNwsService().getOfficeDiscussion(office, productType, ctx),
+    mockGetOfficeDiscussion.mockImplementation((office, productType, ctx, options) =>
+      real.getNwsService().getOfficeDiscussion(office, productType, ctx, options),
     );
   });
   afterEach(() => {
@@ -418,7 +428,7 @@ describe('nws_get_office_discussion — bounded output and sections (issue #50)'
   it('fails with unknown_section naming the available sections', async () => {
     const { result, text } = await call(loadProduct('box-afd'), { sections: ['NOPE', 'AVIATION'] });
     const message =
-      'No section of the latest BOX AFD matches "NOPE". Available sections: "WHAT HAS CHANGED", "KEY MESSAGES", "DISCUSSION", "AVIATION", "MARINE", "BOX WATCHES/WARNINGS/ADVISORIES".';
+      'No section of the BOX AFD matches "NOPE". Available sections: "WHAT HAS CHANGED", "KEY MESSAGES", "DISCUSSION", "AVIATION", "MARINE", "BOX WATCHES/WARNINGS/ADVISORIES".';
     const hint =
       'Re-call with names from the available sections this error lists, or omit sections to get the whole product (or its outline when it is too large).';
 
@@ -484,7 +494,7 @@ describe('nws_get_office_discussion — bounded output and sections (issue #50)'
     };
     const { result, text } = await call(flat, { sections: ['DISCUSSION'] });
     const message =
-      'No section of the latest BOX AFD matches "DISCUSSION". This product has no sections to select; omit sections to get it whole.';
+      'No section of the BOX AFD matches "DISCUSSION". This product has no sections to select; omit sections to get it whole.';
     expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       error: {
@@ -931,6 +941,213 @@ describe('nws_get_office_discussion — bounded output and sections (issue #50)'
       const sps = await call(noUgc, {}, '2027-06-01T00:00:00Z');
       expect(sps.structured.productText).toBe(noUgc.productText);
       expect(sps.structured.notice).toBeUndefined();
+    });
+  });
+
+  describe('CLI, SRF, and TAF products (issue #126)', () => {
+    it.each([
+      ['sea-cli', 'KSEA', 'CLI', 'SEATTLE-TACOMA'],
+      ['fai-cli', 'PAFA', 'CLI', 'FAIRBANKS'],
+      ['bet-cli', 'PABE', 'CLI', 'BETHEL'],
+      ['1v4-cli', 'K1V4', 'CLI', 'SAINT JOHNSBURY'],
+      ['sea-taf', 'KSEA', 'TAF', 'KSEA 291124Z'],
+      ['abe-taf-ak', 'PABE', 'TAF', 'PABE 291128Z'],
+    ])('serves %s (%s %s) whole on both surfaces', async (fixture, office, type, snippet) => {
+      const product = loadProduct(fixture);
+      const { result, structured, text } = await call(product, { office, product_type: type });
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.productText).toBe(product.productText);
+      expect(structured.productText).toContain(snippet);
+      expect(text).toContain(`\`\`\`text\n${product.productText}\n\`\`\``);
+    });
+
+    it.each([
+      ['sea-cli', 'KSEA', 'CLI', 'TEMPERATURE'],
+      ['sea-taf', 'KSEA', 'TAF', 'FM291900'],
+    ])(
+      'fails %s with sections as unknown_section stating no sections',
+      async (fixture, office, type, section) => {
+        const { result, text } = await call(loadProduct(fixture), {
+          office,
+          product_type: type,
+          sections: [section],
+        });
+        const message = `No section of the ${office} ${type} matches "${section}". This product has no sections to select; omit sections to get it whole.`;
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.ValidationError,
+            message,
+            data: { reason: 'unknown_section', unmatched: [section], available: [] },
+          },
+        });
+        expect(text).toContain(message);
+      },
+    );
+
+    it('surfaces the 3-letter TAF collision disambiguation notice on both surfaces', async () => {
+      const akTaf: OfficeDiscussionResult = {
+        ...loadProduct('abe-taf-ak'),
+        tafCollision: ['KABE', 'PABE'],
+        olderProducts: { count: 73, oldestIssuanceTime: '2026-12-22T14:20:00+00:00' },
+      };
+      const { result, structured, text } = await call(akTaf, {
+        office: 'ABE',
+        product_type: 'TAF',
+      });
+      expect(result.isError).toBeFalsy();
+      expect(structured.notice).toBe(
+        '3-letter TAF code "ABE" carries forecasts for both KABE and PABE; pass the 4-character ICAO code (KABE or PABE) as office to select one. 73 older TAF products are on file (oldest issued 2026-12-22T14:20:00+00:00); pass issued_before "2026-12-29T11:28:00+00:00" to step back.',
+      );
+      expect(text).toContain(`> ${rendered(structured.notice)}`);
+    });
+
+    it('supports sections, expiry notices, and outline-on-overflow for SRF', async () => {
+      const mlb = loadProduct('mlb-srf');
+      const whole = await call(mlb, { office: 'MLB', product_type: 'SRF' });
+      expect(whole.structured.productText).toBe(mlb.productText);
+      expect(whole.structured.notice).toBeUndefined();
+
+      const selected = await call(mlb, {
+        office: 'MLB',
+        product_type: 'SRF',
+        sections: ['FLZ141'],
+      });
+      expect(ugcLines(selected.structured.productText as string)).toEqual([
+        'FLZ141-347-447-292100-',
+      ]);
+      expect(selected.structured.notice).toBe(
+        'Returned 1 of 3 sections with the product header: FLZ141, FLZ347, FLZ447. Omit sections for the whole product.',
+      );
+
+      const expired = await call(
+        mlb,
+        { office: 'MLB', product_type: 'SRF', sections: ['FLZ141'] },
+        '2026-12-29T22:00:00Z',
+      );
+      expect(expired.structured.notice).toBe(
+        'The selected sections of this SRF expired at 2026-12-29T21:00Z and are no longer in effect; it is the newest SRF on file for MLB. Returned 1 of 3 sections with the product header: FLZ141, FLZ347, FLZ447. Omit sections for the whole product.',
+      );
+
+      // BOX winter SRF is 21.4 KB; adding padding pushes it over the 24 KB outline budget.
+      const box = loadProduct('box-srf');
+      const oversizedBox: OfficeDiscussionResult = {
+        ...box,
+        productText: `${box.productText}\nMAZ099-292300-\nPadding Beaches MA-\n${'.TODAY...High surf. '.repeat(250)}\n$$\n`,
+      };
+      const outlined = await call(oversizedBox, { office: 'BOX', product_type: 'SRF' });
+      expect(outlined.structured.productText).toBeUndefined();
+      expect((outlined.structured.outline as unknown[]).length).toBeGreaterThan(10);
+      expect(outlined.structured.notice).toContain('This SRF is ');
+    });
+  });
+
+  describe('issued_before historical step-back (issue #125)', () => {
+    it.each(['', '   '])('treats blank issued_before %j as omitted', async (blank) => {
+      const box = loadProduct('box-afd');
+      const { result } = await call(box, { office: 'BOX', issued_before: blank });
+      expect(result.isError).toBeFalsy();
+      expect(mockGetOfficeDiscussion).toHaveBeenCalledWith('BOX', 'AFD', expect.anything());
+    });
+
+    it.each([
+      '2026-12-29',
+      '2026-12-29T11:00Z',
+      '2026-12-29T11:00:00',
+      '2026-12-29T11:00:00.1234567Z',
+      '2026-02-30T12:00:00Z',
+      '2026-12-29T12:00:00+25:00',
+      'yesterday',
+    ])(
+      'rejects malformed or invalid issued_before %j as invalid_timestamp without calling service',
+      async (bad) => {
+        const result = await runToolContract(getOfficeDiscussionTool, {
+          office: 'SEW',
+          issued_before: bad,
+        } as never);
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: {
+            code: JsonRpcErrorCode.ValidationError,
+            data: { reason: 'invalid_timestamp', issued_before: bad },
+          },
+        });
+        expect(mockGetOfficeDiscussion).not.toHaveBeenCalled();
+      },
+    );
+
+    it('parses valid issued_before forms (offsets, whitespace, lowercase) and forwards to service', async () => {
+      const box = loadProduct('box-afd');
+      await call(box, { office: 'BOX', issued_before: ' 2026-12-29t03:00:00-0800 ' });
+      expect(mockGetOfficeDiscussion).toHaveBeenCalledWith('BOX', 'AFD', expect.anything(), {
+        issuedBefore: {
+          epochMs: Date.parse('2026-12-29T11:00:00Z'),
+          text: '2026-12-29T03:00:00-08:00',
+        },
+      });
+    });
+
+    it('includes older-products count and oldest issuanceTime in notice (singular & plural)', async () => {
+      const box = loadProduct('box-afd');
+      const oneOlder = await call(
+        { ...box, olderProducts: { count: 1, oldestIssuanceTime: '2026-10-15T10:00:00+00:00' } },
+        {},
+      );
+      expect(oneOlder.structured.notice).toBe(
+        `1 older AFD is on file (oldest issued 2026-10-15T10:00:00+00:00); pass issued_before "${box.issuanceTime}" to read it.`,
+      );
+      expect(oneOlder.text).toContain(`> ${rendered(oneOlder.structured.notice)}`);
+
+      const manyOlder = await call(
+        { ...box, olderProducts: { count: 27, oldestIssuanceTime: '2026-10-09T10:00:00+00:00' } },
+        {},
+      );
+      expect(manyOlder.structured.notice).toBe(
+        `27 older AFD products are on file (oldest issued 2026-10-09T10:00:00+00:00); pass issued_before "${box.issuanceTime}" to step back.`,
+      );
+    });
+
+    it('drops "newest" wording from expiryNotice when issued_before is set (whole and sections)', async () => {
+      const oun = loadProduct('oun-sps');
+      const whole = await call(
+        oun,
+        { issued_before: '2026-11-10T00:00:00Z' },
+        '2026-11-11T13:40:00Z',
+      );
+      expect(whole.structured.notice).toBe(
+        'This SPS expired at 2026-11-06T00:00Z and is no longer in effect.',
+      );
+
+      const sew = loadProduct('sew-zfp');
+      const sel = await call(
+        sew,
+        { sections: ['WAZ315'], issued_before: '2026-10-17T00:00:00Z' },
+        '2026-10-17T00:00:00Z',
+      );
+      expect(sel.structured.notice).toBe(
+        'The selected sections of this ZFP expired at 2026-10-16T23:00Z and are no longer in effect. Returned 1 of 34 sections with the product header: WAZ315. Omit sections for the whole product.',
+      );
+      expect(sel.structured.notice).not.toContain('newest');
+    });
+
+    it('preserves issued_before in the outline re-call notice', async () => {
+      const sew = loadProduct('sew-zfp');
+      const outlined = await call(sew, { issued_before: '2026-10-16T12:00:00Z' });
+      expect(outlined.structured.productText).toBeUndefined();
+      expect(outlined.structured.notice).toBe(
+        'This ZFP is 55764 bytes, over the 24000-byte response budget, so its 34 sections are outlined instead of returned. Re-call with the same office, product_type, and issued_before ("2026-10-16T12:00:00Z") plus sections:["WAZ302"] to get that section (2106 bytes) with the product header. A selection returns the 244-byte product header and closing lines plus every section it names whole, so add up the listed sizes before naming several.',
+      );
+
+      // Also preserves issued_before when no single section fits the budget.
+      const hugeSection = (name: string) =>
+        `.${name}...\n${'Forecast reasoning text. '.repeat(1_100)}\n\n&&`;
+      const huge: OfficeDiscussionResult = {
+        ...loadProduct('box-afd'),
+        productText: `FXUS61 KBOX 161159\nAFDBOX\n\n${hugeSection('DISCUSSION')}\n\n${hugeSection('AVIATION')}\n\n$$`,
+      };
+      const hugeOut = await call(huge, { issued_before: '2026-10-17T00:00:00Z' });
+      expect(hugeOut.structured.notice).toContain('issued_before ("2026-10-17T00:00:00Z")');
     });
   });
 });

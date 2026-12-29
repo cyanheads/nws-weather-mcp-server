@@ -6,7 +6,8 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { getNwsService } from '@/services/nws/nws-service.js';
+import { STALE_THRESHOLD_MS } from '@/services/nws/metar-temperature.js';
+import { getNwsService, type PassedOverStation } from '@/services/nws/nws-service.js';
 import { COORDINATE_ALIASES } from '../coordinate-aliases.js';
 import {
   formatAltimeter,
@@ -35,6 +36,38 @@ import { unsetIfBlank } from '../unset-if-blank.js';
  * long whitespace run cannot split between two `\s*` and backtrack quadratically.
  */
 export const STATION_ID_INPUT_PATTERN = /^\s*(?:[A-Za-z0-9]+\s*)?$/;
+
+/** Human-readable skip reason for a passed-over nearer station. */
+function formatPassedOverReason(entry: PassedOverStation): string {
+  switch (entry.reason) {
+    case 'no_observations':
+      return 'no recent observations';
+    case 'stale':
+      return `${entry.ageHours}h old`;
+    case 'unreadable_timestamp':
+      return 'unreadable timestamp';
+    case 'no_temperature':
+      return 'no temperature in the last 2 hours';
+    case 'unreadable':
+      return 'observation could not be read';
+  }
+}
+
+/** Build the passed-over nearer stations notice, omitting distance when null. */
+function formatPassedOverNotice(
+  passedOver: readonly PassedOverStation[] | undefined,
+): string | undefined {
+  if (!passedOver || passedOver.length === 0) return;
+  const items = passedOver.map((entry) => {
+    const reason = formatPassedOverReason(entry);
+    return entry.distanceKm !== null
+      ? `${entry.stationId} (${entry.distanceKm} km, ${reason})`
+      : `${entry.stationId} (${reason})`;
+  });
+  return items.length === 1
+    ? `Passed over nearer station ${items[0]}.`
+    : `Passed over nearer stations ${items.join('; ')}.`;
+}
 
 export const getObservationsTool = tool('nws_get_observations', {
   description:
@@ -198,7 +231,7 @@ export const getObservationsTool = tool('nws_get_observations', {
   }),
 
   // Result-set context for the agent — station echo (disjoint from output fields)
-  // and a staleness notice when the latest observation is more than 2 hours old.
+  // and notices covering fallback resolution, 2-hour history, staleness, and sparse data.
   enrichment: {
     station: z.string().describe('Station ID that served the observation (e.g., "KSEA")'),
     observedAt: z.string().describe('Observation timestamp (ISO 8601)'),
@@ -206,7 +239,7 @@ export const getObservationsTool = tool('nws_get_observations', {
       .string()
       .optional()
       .describe(
-        'Guidance when the latest observation is more than 2 hours old or most measurements are unavailable from this station; the latter points to rawMessage when the station sent a raw report.',
+        'Guidance when an Alaska grid cell listed no stations and Alaska airport stations were used instead, when nearer stations were passed over for missing, stale, or temperature-less reports, when an earlier report within 2 hours supplied temperature, when the observation is more than 2 hours old, or when most measurements are unavailable from this station (pointing to rawMessage when present).',
       ),
   },
 
@@ -257,20 +290,34 @@ export const getObservationsTool = tool('nws_get_observations', {
         ? 'Limited data — most measurements unavailable from this station. Its raw report (rawMessage) is included and may carry values NWS did not decode; otherwise try a different station using nws_find_stations.'
         : 'Limited data — most measurements unavailable from this station. Try a different station using nws_find_stations.';
     }
+    const alaskaNotice = result.alaskaFallback
+      ? 'NWS listed no observation stations for this Alaska grid cell; resolved from Alaska airport stations by distance.'
+      : undefined;
+    const passedOverNotice = formatPassedOverNotice(result.passedOver);
+    const earlierReportNotice = result.earlierReport
+      ? `Using earlier report from ${result.earlierReport.selectedTimestamp} because the latest observation (${result.earlierReport.latestTimestamp}) reported no temperature.`
+      : undefined;
+
     // Flag stale observations — NWS stations report roughly every hour.
     // Anything older than 2 hours warrants a notice.
-    const STALE_THRESHOLD_MS = 2 * 60 * 60 * 1000; // 2 hours
-    const observedMs = new Date(obs.timestamp).getTime();
+    const observedMs = Date.parse(obs.timestamp);
+    const nowMs = Date.now();
     let staleNotice: string | undefined;
-    if (!Number.isNaN(observedMs) && Date.now() - observedMs > STALE_THRESHOLD_MS) {
-      const ageHours = Math.round(((Date.now() - observedMs) / 3_600_000) * 10) / 10;
+    if (!Number.isNaN(observedMs) && nowMs - observedMs > STALE_THRESHOLD_MS) {
+      const ageHours = Math.round(((nowMs - observedMs) / 3_600_000) * 10) / 10;
       const aged = `Observation is ${ageHours}h old — data may not reflect current conditions.`;
       // The limited-data notice, when it follows, already points at nws_find_stations.
       staleNotice = limitedNotice
         ? aged
         : `${aged} Try a different station using nws_find_stations.`;
     }
-    const notice = composeNotice(staleNotice, limitedNotice);
+    const notice = composeNotice(
+      alaskaNotice,
+      passedOverNotice,
+      earlierReportNotice,
+      staleNotice,
+      limitedNotice,
+    );
     if (notice) ctx.enrich.notice(notice);
 
     return {

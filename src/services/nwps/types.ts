@@ -109,11 +109,13 @@ export interface GaugeDetail {
   readonly usgsId: string | null;
 }
 
-export interface ForecastPoint {
+export interface SeriesPoint {
   readonly flow: number | null;
   readonly level: number | null;
   readonly validTime: string;
 }
+
+export type ForecastPoint = SeriesPoint;
 
 /** A forecast's every point, in time order. */
 export interface ForecastSeries {
@@ -121,5 +123,20 @@ export interface ForecastSeries {
   readonly issuedTime: string | null;
   readonly levelUnit: string | null;
   readonly main: MainValue | null;
-  readonly points: readonly ForecastPoint[];
+  readonly points: readonly SeriesPoint[];
+}
+
+/** Observed readings from NWPS `/stageflow`, newest first. */
+export interface ObservedSeries {
+  readonly flowUnit: string | null;
+  readonly levelUnit: string | null;
+  readonly main: MainValue | null;
+  readonly points: readonly SeriesPoint[];
+}
+
+/** Highest observed main value in a window; earliest timestamp wins ties. */
+export interface HighestObserved {
+  readonly unit: string | null;
+  readonly validTime: string;
+  readonly value: number;
 }

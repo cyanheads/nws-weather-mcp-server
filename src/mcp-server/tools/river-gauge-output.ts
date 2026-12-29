@@ -102,6 +102,24 @@ export const riverGaugeSchema = z
   })
   .describe('One river gauge with its latest observation, forecast, and flood stages');
 
+/** Non-zero NWS floodCategory counts across all matched gauges in a coordinate search. */
+export const floodCategoryCountsSchema = z
+  .object({
+    observed: z
+      .record(z.string(), z.number())
+      .describe(
+        'Count of matched gauges by NWS observed floodCategory; non-zero counts only, null omitted.',
+      ),
+    forecast: z
+      .record(z.string(), z.number())
+      .describe(
+        'Count of matched gauges by NWS forecast floodCategory; non-zero counts only, null omitted.',
+      ),
+  })
+  .describe(
+    'Non-zero NWS floodCategory counts across all matched gauges (totalCount), observed and forecast separately. Coordinate searches only; omitted on gauge_id calls.',
+  );
+
 /** What the full record of one gauge adds. */
 export const riverGaugeDetailSchema = z.object({
   usgsId: z.string().nullable().describe('USGS site number'),
@@ -189,11 +207,62 @@ export const riverGaugeDetailSchema = z.object({
     .describe(
       'The whole forecast, issued at highestForecast.issuedTime, or at the time notice gives when the two differ. Null when there is no current forecast, or when notice says it could not be read.',
     ),
+  observedSeries: z
+    .object({
+      windowStart: z
+        .string()
+        .describe('Start of the observed window, inclusive (ISO 8601, UTC); fixed on page 1.'),
+      windowEnd: z
+        .string()
+        .describe('End of the observed window, inclusive (ISO 8601, UTC); fixed on page 1.'),
+      levelUnit: z
+        .string()
+        .nullable()
+        .describe('Unit of each observed level ("ft"); null when not reported.'),
+      flowUnit: z
+        .string()
+        .nullable()
+        .describe('Unit of each observed flow ("kcfs"); null when not reported.'),
+      highest: z
+        .object({
+          value: z.number().describe('Highest observed main value across the whole window.'),
+          unit: z
+            .string()
+            .nullable()
+            .describe('Unit of value ("ft" or "kcfs"); null when not given.'),
+          validTime: z
+            .string()
+            .describe(
+              'When that highest value occurred (ISO 8601, UTC); earliest timestamp wins ties.',
+            ),
+        })
+        .nullable()
+        .describe(
+          'Highest observed main value (level on level gauges, flow on flow gauges) across the entire window, not just this page; null when the window holds no main value.',
+        ),
+      points: z
+        .array(
+          z
+            .object({
+              validTime: z.string().describe('Time of the observation (ISO 8601, UTC)'),
+              level: z.number().nullable().describe('Observed level; null when not reported'),
+              flow: z.number().nullable().describe('Observed flow; null when not reported'),
+            })
+            .describe('One observed reading'),
+        )
+        .describe('Observed readings on this page, newest first'),
+    })
+    .nullable()
+    .optional()
+    .describe(
+      'Recent observed readings in the requested window, newest first, with the highest main value across the full window. Present when observed_hours or an observed cursor is given; null when NWPS stageflow could not be read (which notice says); omitted on plain gauge_id calls.',
+    ),
 });
 
 type RiverGaugeOutput = z.infer<typeof riverGaugeSchema>;
 type ReadingOutput = Omit<RiverReading, 'main'>;
 type DetailOutput = z.infer<typeof riverGaugeDetailSchema>;
+type FloodCategoryCountsOutput = z.infer<typeof floodCategoryCountsSchema>;
 type ThresholdsOutput = NonNullable<RiverGaugeOutput['floodStages']>;
 
 const CATEGORY_TEXT: ReadonlyMap<string, string> = new Map([
@@ -269,6 +338,29 @@ function thresholdsText({ action, minor, moderate, major, unit }: ThresholdsOutp
   return `${levels.join(', ')} (${unit === null ? 'unit not given' : escapeMarkdownInline(unit)})`;
 }
 
+const CATEGORY_ORDER: ReadonlyMap<string, number> = new Map(
+  [...CATEGORY_TEXT.keys()].map((key, index) => [key, index]),
+);
+
+function formatCategoryCounts(counts: Readonly<Record<string, number>>): string {
+  const entries = Object.entries(counts).sort(
+    ([a], [b]) =>
+      (CATEGORY_ORDER.get(a) ?? Number.MAX_SAFE_INTEGER) -
+        (CATEGORY_ORDER.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b),
+  );
+  return entries.length === 0
+    ? 'none'
+    : entries.map(([category, count]) => `${escapeMarkdownInline(category)} ${count}`).join(', ');
+}
+
+/** Circle-wide floodCategory counts for coordinate searches. */
+export function floodCategoryCountsLines(counts: FloodCategoryCountsOutput): string[] {
+  return [
+    `**Flood categories across matched gauges (observed):** ${formatCategoryCounts(counts.observed)}`,
+    `**Flood categories across matched gauges (forecast):** ${formatCategoryCounts(counts.forecast)}`,
+  ];
+}
+
 /** A gauge as a heading and a short list. */
 export function riverGaugeLines(gauge: RiverGaugeOutput, timeZone: string | null): string[] {
   const { distanceKm, bearing, highestForecast, latitude, longitude, lowWaterThreshold } = gauge;
@@ -298,19 +390,78 @@ export function riverGaugeLines(gauge: RiverGaugeOutput, timeZone: string | null
   return lines;
 }
 
+/** Build one `Intl.DateTimeFormat` for a series table so 2,880-row pages do not rebuild it per row. */
+function seriesTimeFormatter(timeZone: string | null): (time: string) => string {
+  if (timeZone === null) return (time) => escapeMarkdownInline(formatTimestamp(time, null));
+  let formatter: Intl.DateTimeFormat;
+  try {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone,
+      timeZoneName: 'short',
+    });
+  } catch {
+    return (time) => escapeMarkdownInline(formatTimestamp(time, timeZone));
+  }
+  return (time) => {
+    const date = new Date(time);
+    if (Number.isNaN(date.getTime())) return escapeMarkdownInline(time);
+    return escapeMarkdownInline(`${formatter.format(date)} (${time})`);
+  };
+}
+
 function seriesLines(
-  series: NonNullable<DetailOutput['forecastSeries']>,
+  series: {
+    flowUnit: string | null;
+    levelUnit: string | null;
+    points: readonly { flow: number | null; level: number | null; validTime: string }[];
+  },
   timeZone: string | null,
 ): string[] {
   const heading = (name: string, unit: string | null) =>
     unit === null ? name : `${name} (${escapeMarkdownInline(unit)})`;
+  const formatTime = seriesTimeFormatter(timeZone);
   return [
     `| Time | ${heading('Level', series.levelUnit)} | ${heading('Flow', series.flowUnit)} |`,
     '|:-----|------:|-----:|',
     ...series.points.map(
       ({ validTime, level, flow }) =>
-        `| ${timeText(validTime, timeZone)} | ${level ?? '—'} | ${flow ?? '—'} |`,
+        `| ${formatTime(validTime)} | ${level ?? '—'} | ${flow ?? '—'} |`,
     ),
+  ];
+}
+
+function observedSeriesLines(
+  observedSeries: DetailOutput['observedSeries'],
+  timeZone: string | null,
+): string[] {
+  if (observedSeries === undefined) return [];
+  if (observedSeries === null) {
+    return [
+      '',
+      '#### Observed series',
+      '',
+      'None returned (NWPS stageflow could not be read; see notice below).',
+    ];
+  }
+  const highestText =
+    observedSeries.highest === null
+      ? 'none'
+      : `${quantity(observedSeries.highest.value, observedSeries.highest.unit)} at ${timeText(observedSeries.highest.validTime, timeZone)}`;
+  return [
+    '',
+    '#### Observed series',
+    '',
+    `**Window:** ${timeText(observedSeries.windowStart, timeZone)} to ${timeText(observedSeries.windowEnd, timeZone)}`,
+    `**Highest in window:** ${highestText}`,
+    '',
+    ...(observedSeries.points.length === 0
+      ? ['No observed readings in this window.']
+      : seriesLines(observedSeries, timeZone)),
   ];
 }
 
@@ -364,5 +515,6 @@ export function riverGaugeDetailLines(detail: DetailOutput, timeZone: string | n
     ...(detail.forecastSeries === null
       ? ['None returned.']
       : seriesLines(detail.forecastSeries, timeZone)),
+    ...observedSeriesLines(detail.observedSeries, timeZone),
   ];
 }

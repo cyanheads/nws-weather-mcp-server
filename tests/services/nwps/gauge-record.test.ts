@@ -7,10 +7,13 @@ import { describe, expect, it } from 'vitest';
 import {
   forecastSeriesSchema,
   gaugeRecordSchema,
+  highestObserved,
   mapForecastSeries,
   mapGaugeRecord,
+  mapObservedSeries,
+  stageflowSchema,
 } from '@/services/nwps/gauge-record.js';
-import { forecastSeries, gaugeRecord } from '../../fixtures/river-upstream.js';
+import { forecastSeries, gaugeRecord, stageflowCapture } from '../../fixtures/river-upstream.js';
 
 const read = (record: unknown) => mapGaugeRecord(gaugeRecordSchema.parse(record));
 
@@ -211,5 +214,109 @@ describe('mapForecastSeries', () => {
     ['one with null points', () => ({ data: null })],
   ])('reads %s as no series', (_label, answer) => {
     expect(series(answer())).toBeUndefined();
+  });
+});
+
+describe('stageflowSchema, mapObservedSeries, and highestObserved (#124)', () => {
+  it('parses /stageflow with byte-identical forecast parity to /stageflow/forecast', () => {
+    const sf = stageflowSchema.parse(stageflowCapture('MWEC1'));
+    const fcst = forecastSeriesSchema.parse(stageflowCapture('forecast-MWEC1'));
+    expect(mapForecastSeries(sf.forecast)).toEqual(mapForecastSeries(fcst));
+
+    const obs = mapObservedSeries(sf.observed);
+    expect(obs).toMatchObject({ main: 'level', levelUnit: 'ft', flowUnit: 'kcfs' });
+    expect(obs.points).toHaveLength(2867);
+    expect(obs.points[0]?.validTime).toBe('2026-12-29T12:45:00Z');
+    expect(obs.points.at(-1)?.validTime).toBe('2026-11-29T14:15:00Z');
+    expect(highestObserved(obs, obs.points)).toEqual({
+      value: 53.64,
+      unit: 'ft',
+      validTime: '2026-12-27T09:15:00Z',
+    });
+  });
+
+  it('breaks ties by earliest timestamp on WDSC1', () => {
+    const sf = stageflowSchema.parse(stageflowCapture('WDSC1'));
+    const obs = mapObservedSeries(sf.observed);
+    expect(obs.points).toHaveLength(2868);
+    expect(highestObserved(obs, obs.points)).toEqual({
+      value: 18.26,
+      unit: 'ft',
+      validTime: '2026-12-27T15:30:00Z',
+    });
+  });
+
+  it('maps flow-only CFNC1 in kcfs, strips -999 levels, and preserves negative flows', () => {
+    const sf = stageflowSchema.parse(stageflowCapture('CFNC1'));
+    const obs = mapObservedSeries(sf.observed);
+    expect(obs).toMatchObject({ main: 'flow', levelUnit: null, flowUnit: 'kcfs' });
+    expect(obs.points).toHaveLength(2865);
+    expect(obs.points.every((p) => p.level === null)).toBe(true);
+    expect(obs.points.some((p) => p.flow !== null && p.flow < -4000)).toBe(true);
+    expect(highestObserved(obs, obs.points)).toEqual({
+      value: 10.427,
+      unit: 'kcfs',
+      validTime: '2026-12-26T08:15:00Z',
+    });
+  });
+
+  it('maps 6-minute tide gauge BLBA1 with negative levels and empty secondary flows', () => {
+    const sf = stageflowSchema.parse(stageflowCapture('BLBA1'));
+    const obs = mapObservedSeries(sf.observed);
+    expect(obs).toMatchObject({ main: 'level', levelUnit: 'ft', flowUnit: null });
+    expect(obs.points).toHaveLength(7174);
+    expect(obs.points.some((p) => p.level === -2.9)).toBe(true);
+    expect(highestObserved(obs, obs.points)).toEqual({
+      value: 2.24,
+      unit: 'ft',
+      validTime: '2026-12-14T09:18:00Z',
+    });
+  });
+
+  it('handles empty, missing, unsorted, and all-missing observed series cleanly', () => {
+    expect(mapObservedSeries(undefined)).toEqual({
+      levelUnit: null,
+      flowUnit: null,
+      main: null,
+      points: [],
+    });
+    const unsorted = mapObservedSeries({
+      primaryUnits: 'ft',
+      secondaryUnits: 'kcfs',
+      data: [
+        { validTime: '0001-01-01T00:00:00Z', primary: 99, secondary: -999 },
+        { validTime: '2026-12-29T10:00:00Z', primary: -9999, secondary: -999 },
+        { validTime: '2026-12-29T12:00:00Z', primary: -5, secondary: -999 },
+        { validTime: '2026-12-29T11:00:00Z', primary: -5, secondary: -999 },
+      ],
+    });
+    expect(unsorted.points.map((p) => [p.validTime, p.level])).toEqual([
+      ['2026-12-29T12:00:00Z', -5],
+      ['2026-12-29T11:00:00Z', -5],
+      ['2026-12-29T10:00:00Z', null],
+    ]);
+    expect(highestObserved(unsorted, unsorted.points)).toEqual({
+      value: -5,
+      unit: 'ft',
+      validTime: '2026-12-29T11:00:00Z',
+    });
+    expect(highestObserved(unsorted, [unsorted.points[2]!])).toBeNull();
+  });
+
+  it('picks flow over secondary level on a flow-primary gauge with both values', () => {
+    const flowPrimary = mapObservedSeries({
+      primaryUnits: 'kcfs',
+      secondaryUnits: 'ft',
+      data: [
+        { validTime: '2026-12-29T10:00:00Z', primary: 8.5, secondary: 2050.0 },
+        { validTime: '2026-12-29T11:00:00Z', primary: 12.4, secondary: 2030.1 },
+      ],
+    });
+    expect(flowPrimary).toMatchObject({ main: 'flow', levelUnit: 'ft', flowUnit: 'kcfs' });
+    expect(highestObserved(flowPrimary, flowPrimary.points)).toEqual({
+      value: 12.4,
+      unit: 'kcfs',
+      validTime: '2026-12-29T11:00:00Z',
+    });
   });
 });

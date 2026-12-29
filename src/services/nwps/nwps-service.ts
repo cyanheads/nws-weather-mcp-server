@@ -33,9 +33,17 @@ import {
   gaugeRecordSchema,
   mapForecastSeries,
   mapGaugeRecord,
+  mapObservedSeries,
+  stageflowSchema,
 } from './gauge-record.js';
 import { isCurrent } from './reading.js';
-import type { ForecastSeries, GaugeDetail, RiverForecast, RiverGauge } from './types.js';
+import type {
+  ForecastSeries,
+  GaugeDetail,
+  ObservedSeries,
+  RiverForecast,
+  RiverGauge,
+} from './types.js';
 
 const NWPS_URL = 'https://api.water.noaa.gov/nwps/v1';
 
@@ -46,15 +54,18 @@ const MAX_PACER_WAIT_MS = 5_000;
 /** One retry, not the usual two: each costs one of the 10 requests. */
 const NWPS_RETRIES = 1;
 
+/** A USGS site number, 8 to 15 digits. */
+const USGS_ID = /^\d{8,15}$/;
 /** An NWS location ID, always 5 characters, or a USGS site number. */
 const GAUGE_ID = /^(?:[A-Z0-9]{5}|\d{8,15})$/;
 
 const GAUGE_TTL_MS = 5 * 60_000;
 /**
- * Room to spare: the limit lets at most 10 gauges in per TTL, and the largest record and
- * series measured (16 impacts, 168 points) are charged 36 KB together.
+ * Room for concurrent 30-day `/stageflow` entries within the 5-minute TTL: a 15-minute
+ * gauge (~2,868 points) uses ~435 KB and a 6-minute tide gauge (~7,174 points) ~974 KB.
  */
-const GAUGE_CACHE_BYTES = 2 * 1024 * 1024;
+const GAUGE_CACHE_BYTES = 16 * 1024 * 1024;
+const ALIAS_CACHE_BYTES = 64 * 1024;
 
 /**
  * The map service measures a circle on the ellipsoid and `distanceKm` on a sphere, up to
@@ -96,10 +107,23 @@ export type SeriesRead =
   | { readonly status: 'not_requested' }
   | { readonly status: 'failed'; readonly failure: NwpsFailure };
 
+/** What became of a gauge's observed series from `/stageflow`. */
+export type ObservedRead =
+  | { readonly status: 'read'; readonly series: ObservedSeries }
+  /** Plain `gauge_id` call; `/stageflow` was not requested. */
+  | { readonly status: 'not_requested' }
+  | { readonly status: 'failed'; readonly failure: NwpsFailure };
+
+export interface GetGaugeOptions {
+  /** Also read the gauge's observed history from `/gauges/{id}/stageflow`. */
+  readonly includeObserved?: boolean;
+}
+
 /** One gauge as NWPS gives it. */
 interface NwpsGauge {
   readonly detail: GaugeDetail;
   readonly gauge: RiverGauge;
+  readonly observed: ObservedRead;
   readonly series: SeriesRead;
 }
 
@@ -138,20 +162,32 @@ export class NwpsService {
   };
 
   /**
-   * Gauges by the ID asked for, the record with its series. Other fetched data in this
-   * server isn't cached; this is, because a repeated or shared question would otherwise
-   * spend two of the 10 requests. NWS updates most gauges every 15 minutes or slower, and
-   * every value carries its own time.
+   * Gauges by canonical ID (or requested ID when non-USGS), the record with its forecast and
+   * optional observed series. Other fetched data in this server isn't cached; this is,
+   * because repeated or paged questions would otherwise spend the shared 10/5m NWPS quota.
    */
   private readonly gauges = new BoundedCache<NwpsGauge>({
     name: 'nwps-gauges',
     maxBytes: GAUGE_CACHE_BYTES,
-    ttlMs: ({ series }) => (series.status === 'failed' ? 0 : GAUGE_TTL_MS),
+    ttlMs: ({ observed, series }) =>
+      series.status === 'failed' || observed.status === 'failed' ? 0 : GAUGE_TTL_MS,
+  });
+
+  /** USGS site numbers mapped to their canonical 5-character NWS gauge ID. */
+  private readonly aliases = new BoundedCache<string>({
+    name: 'nwps-gauge-aliases',
+    maxBytes: ALIAS_CACHE_BYTES,
+    ttlMs: GAUGE_TTL_MS,
   });
 
   /** Drops the pacer's timer and rejects whatever waits on it. */
   dispose(): void {
     this.pacer.dispose();
+  }
+
+  /** Canonical gauge ID if `gaugeId` (e.g. a USGS site number) is currently aliased in cache. */
+  canonicalCachedId(gaugeId: string): string | undefined {
+    return this.aliases.get(gaugeId.toUpperCase());
   }
 
   /**
@@ -188,8 +224,9 @@ export class NwpsService {
    * such gauge, and with NWPS's own failure (`rate_limited` for its request limit) when the
    * map service can't answer for it either.
    */
-  async getGauge(gaugeId: string, ctx: Context): Promise<GaugeLookup> {
+  async getGauge(gaugeId: string, ctx: Context, options?: GetGaugeOptions): Promise<GaugeLookup> {
     const id = gaugeId.toUpperCase();
+    const includeObserved = options?.includeObserved === true;
     // Checked before it goes into a URL and a query, and before it costs a request.
     if (!GAUGE_ID.test(id)) {
       throw notFound(
@@ -198,8 +235,8 @@ export class NwpsService {
       );
     }
     return await withCallDeadline(ctx, async (deadlineCtx, callerSignal) => {
-      const lookup = await this.readGauge(id, deadlineCtx).catch((error: unknown) =>
-        this.readFromMap(id, error, deadlineCtx),
+      const lookup = await this.readGauge(id, includeObserved, deadlineCtx, callerSignal).catch(
+        (error: unknown) => this.readFromMap(id, error, deadlineCtx),
       );
       const { position } = lookup.gauge;
       const timeZone =
@@ -217,13 +254,32 @@ export class NwpsService {
   }
 
   /** The gauge as NWPS gives it, from the cache or one load shared by every waiting caller. */
-  private async readGauge(id: string, ctx: Context) {
+  private async readGauge(
+    id: string,
+    includeObserved: boolean,
+    ctx: Context,
+    callerSignal: AbortSignal,
+  ) {
+    const key = this.aliases.get(id) ?? id;
     try {
-      const loaded = await this.gauges.getOrLoad(
-        id,
-        (loadSignal) => this.loadGauge(id, { ...ctx, signal: loadSignal }),
+      let loaded = await this.gauges.getOrLoad(
+        key,
+        (loadSignal) => this.loadGauge(id, includeObserved, { ...ctx, signal: loadSignal }),
         { signal: ctx.signal },
       );
+      const canonicalKey = this.aliasGauge(id, key, loaded);
+      if (includeObserved && loaded.observed.status === 'not_requested') {
+        loaded = await this.upgradeObserved(id, canonicalKey, loaded, ctx, callerSignal);
+      }
+      if (!includeObserved) {
+        // Avoid cloning a large cached observed series on plain gauge_id calls.
+        const { detail, gauge, series } = loaded;
+        return {
+          source: 'nwps' as const,
+          ...structuredClone({ detail, gauge, series }),
+          observed: { status: 'not_requested' as const },
+        };
+      }
       // A copy, so no reader can change what the others are given.
       return { source: 'nwps' as const, ...structuredClone(loaded) };
     } catch (error) {
@@ -239,8 +295,61 @@ export class NwpsService {
     }
   }
 
+  /**
+   * Moves USGS-keyed cache entries under canonical `gauge.gaugeId` and records bidirectional
+   * USGS ↔ LID aliases so page-2 cursors and cross-ID lookups hit the same cached entry.
+   */
+  private aliasGauge(requestedId: string, loadedKey: string, loaded: NwpsGauge): string {
+    if (loaded.series.status === 'failed' || loaded.observed.status === 'failed') return loadedKey;
+    const canonicalId = loaded.gauge.gaugeId.toUpperCase();
+    const isUsgs = USGS_ID.test(requestedId);
+    let storeKey = loadedKey;
+    if (isUsgs && canonicalId !== requestedId) {
+      this.aliases.set(requestedId, canonicalId);
+      if (loadedKey !== canonicalId) {
+        const existing = this.gauges.get(canonicalId);
+        if (
+          !existing ||
+          (existing.observed.status !== 'read' && loaded.observed.status === 'read')
+        ) {
+          this.gauges.set(canonicalId, loaded);
+        }
+        this.gauges.delete(loadedKey);
+      }
+      storeKey = canonicalId;
+    }
+    if (isUsgs || requestedId === canonicalId) {
+      const usgs = loaded.detail.usgsId?.toUpperCase();
+      if (usgs && USGS_ID.test(usgs) && usgs !== canonicalId) {
+        this.aliases.set(usgs, canonicalId);
+      }
+    }
+    return storeKey;
+  }
+
+  /** Upgrades a cached plain gauge entry with `/stageflow` (1 NWPS request). */
+  private async upgradeObserved(
+    id: string,
+    storeKey: string,
+    cached: NwpsGauge,
+    ctx: Context,
+    callerSignal: AbortSignal,
+  ): Promise<NwpsGauge> {
+    const result = await this.loadStageflow(id, cached.gauge, cached.series, ctx, callerSignal);
+    const upgraded: NwpsGauge = {
+      gauge: result.gauge,
+      detail: cached.detail,
+      series: result.series,
+      observed: result.observed,
+    };
+    if (upgraded.series.status !== 'failed' && upgraded.observed.status !== 'failed') {
+      this.gauges.set(storeKey, upgraded);
+    }
+    return upgraded;
+  }
+
   /** `ctx.signal` is the load's own: it ends when no caller is left waiting, not with one. */
-  private async loadGauge(id: string, ctx: Context): Promise<NwpsGauge> {
+  private async loadGauge(id: string, includeObserved: boolean, ctx: Context): Promise<NwpsGauge> {
     const url = gaugeUrl(id);
     const { gauge, detail } = mapGaugeRecord(
       parsePayload(
@@ -250,17 +359,103 @@ export class NwpsService {
         url,
       ),
     );
+    if (includeObserved) {
+      const result = await this.loadStageflow(id, gauge, undefined, ctx, ctx.signal);
+      return {
+        gauge: result.gauge,
+        detail,
+        series: result.series,
+        observed: result.observed,
+      };
+    }
     // A forecast NWS marks not current, or of a gauge out of service, comes with no points.
     if (!isCurrent(gauge.highestForecast)) {
-      return { gauge, detail, series: { status: 'not_requested' } };
+      return {
+        gauge,
+        detail,
+        series: { status: 'not_requested' },
+        observed: { status: 'not_requested' },
+      };
     }
     const series = await this.loadSeries(id, gauge.highestForecast, ctx);
-    if (series.status !== 'read' || !series.matchesRecord) return { gauge, detail, series };
+    const observed: ObservedRead = { status: 'not_requested' };
+    if (series.status !== 'read' || !series.matchesRecord) {
+      return { gauge, detail, series, observed };
+    }
     // The record doesn't say when its forecast was issued; the series does.
     const { issuedTime } = series.series;
     return {
       gauge: { ...gauge, highestForecast: { ...gauge.highestForecast, issuedTime } },
       detail,
+      series,
+      observed,
+    };
+  }
+
+  private async loadStageflow(
+    id: string,
+    gauge: RiverGauge,
+    existingSeries: SeriesRead | undefined,
+    ctx: Context,
+    callerSignal: AbortSignal,
+  ): Promise<{ gauge: RiverGauge; observed: ObservedRead; series: SeriesRead }> {
+    const url = `${gaugeUrl(id)}/stageflow`;
+    const read = await readBestEffort(ctx, callerSignal, async (readCtx) =>
+      parsePayload(
+        stageflowSchema,
+        await this.request(id, url, readCtx),
+        'NWS river stageflow is unusable.',
+        url,
+      ),
+    );
+    const hasCurrentForecast = isCurrent(gauge.highestForecast);
+    if (!read.ok) {
+      if (read.error.code === JsonRpcErrorCode.NotFound) {
+        return {
+          gauge,
+          observed: { status: 'read', series: mapObservedSeries(undefined) },
+          series:
+            existingSeries ??
+            (hasCurrentForecast ? { status: 'none' } : { status: 'not_requested' }),
+        };
+      }
+      ctx.log.info('River stageflow unavailable', { gaugeId: id, code: read.error.code });
+      const failure = this.describeFailure(read.error);
+      return {
+        gauge,
+        observed: { status: 'failed', failure },
+        series:
+          existingSeries ??
+          (hasCurrentForecast ? { status: 'failed', failure } : { status: 'not_requested' }),
+      };
+    }
+
+    const observed: ObservedRead = {
+      status: 'read',
+      series: mapObservedSeries(read.value.observed),
+    };
+    if (!hasCurrentForecast) {
+      return { gauge, observed, series: { status: 'not_requested' } };
+    }
+    const forecast = mapForecastSeries(read.value.forecast);
+    if (!forecast) {
+      return {
+        gauge,
+        observed,
+        series: existingSeries?.status === 'read' ? existingSeries : { status: 'none' },
+      };
+    }
+    const matchesRecord = isSameForecast(forecast, gauge.highestForecast, Date.now());
+    const series: SeriesRead = { status: 'read', series: forecast, matchesRecord };
+    return {
+      gauge: {
+        ...gauge,
+        highestForecast: {
+          ...gauge.highestForecast,
+          issuedTime: matchesRecord ? forecast.issuedTime : null,
+        },
+      },
+      observed,
       series,
     };
   }

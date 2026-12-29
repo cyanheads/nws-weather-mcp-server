@@ -13,6 +13,8 @@ const NWPS_HOST = 'api.water.noaa.gov';
 
 /** When the captures were current. */
 export const CAPTURED_AT = '2026-12-27T17:41:00Z';
+/** When the full `/stageflow` captures were current. */
+export const STAGEFLOW_CAPTURED_AT = '2026-12-29T14:00:00Z';
 
 const readJson = (name: string) =>
   JSON.parse(readFileSync(new URL(`./rivers/${name}.json`, import.meta.url), 'utf8'));
@@ -21,9 +23,10 @@ export type MapRow = Record<string, string | number>;
 const observedRows: readonly MapRow[] = readJson('map-observed');
 const forecastRows: readonly MapRow[] = readJson('map-forecast');
 
-/** A gauge's captured NWPS record or series, fresh on every call so a test can edit it. */
+/** A gauge's captured NWPS record, forecast series, or full stageflow, fresh on every call so a test can edit it. */
 export const gaugeRecord = (id: string) => readJson(`gauge-${id}`);
 export const forecastSeries = (id: string) => readJson(`forecast-${id}`);
+export const stageflowCapture = (id: string) => readJson(`stageflow-${id}`);
 
 /** A map service row by gauge ID, as a copy. */
 export function mapRow(layer: 'observed' | 'forecast', id: string): MapRow {

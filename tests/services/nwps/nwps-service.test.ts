@@ -19,6 +19,8 @@ import {
   mapRow,
   RATE_LIMITED,
   riverUpstream,
+  STAGEFLOW_CAPTURED_AT,
+  stageflowCapture,
   UNKNOWN_GAUGE,
 } from '../../fixtures/river-upstream.js';
 import { fakeTimeoutSignals } from '../../helpers/fake-timeout-signals.js';
@@ -51,6 +53,8 @@ async function settle<T>(call: Promise<T>, ms = 60_000): Promise<T> {
 }
 const look = (id: string, signal?: AbortSignal) =>
   getNwpsService().getGauge(id, createMockContext(signal && { signal }));
+const lookObserved = (id: string, signal?: AbortSignal) =>
+  getNwpsService().getGauge(id, createMockContext(signal && { signal }), { includeObserved: true });
 const nwpsPaths = () =>
   upstream.urls('nwps').map(({ pathname }) => pathname.replace('/nwps/v1/gauges/', ''));
 
@@ -482,5 +486,161 @@ describe('the request limit', () => {
 
     await vi.advanceTimersByTimeAsync(40_000);
     expect(await settle(look('ESLN8'), 0)).toMatchObject({ source: 'nwps' });
+  });
+});
+
+describe('USGS cache aliasing and observed stageflow (#124)', () => {
+  it('aliases USGS site-number lookups to canonical gaugeId in both directions', async () => {
+    upstream.nwps['11466800'] = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['11466800/stageflow/forecast'] = () => json(forecastSeries('MWEC1'));
+
+    const first = await settle(look('11466800'), 0);
+    expect(first).toMatchObject({ source: 'nwps', gauge: { gaugeId: 'MWEC1' } });
+    expect(nwpsPaths()).toEqual(['11466800', '11466800/stageflow/forecast']);
+
+    // Canonical LID hits cache with 0 extra NWPS requests.
+    const second = await settle(look('MWEC1'), 0);
+    expect(second).toEqual(first);
+    expect(nwpsPaths()).toEqual(['11466800', '11466800/stageflow/forecast']);
+
+    // Reverse direction on a fresh service: canonical LID then USGS site number hits cache.
+    getNwpsService().dispose();
+    initNwpsService();
+    upstream.fetch.mockClear();
+    upstream.serve('MWEC1');
+    const byLid = await settle(look('MWEC1'), 0);
+    const byUsgs = await settle(look('11466800'), 0);
+    expect(byUsgs).toEqual(byLid);
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow/forecast']);
+  });
+
+  it('replaces /stageflow/forecast with /stageflow when includeObserved is true on a forecast gauge', async () => {
+    const sf = { ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') };
+    upstream.nwps.MWEC1 = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['MWEC1/stageflow'] = () => json(sf);
+
+    const result = (await settle(lookObserved('MWEC1'), 0)) as Record<string, unknown>;
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow']);
+    expect(result).toMatchObject({
+      source: 'nwps',
+      gauge: { highestForecast: { level: 61.19, issuedTime: '2026-12-27T16:36:00Z' } },
+      series: { status: 'read', matchesRecord: true },
+      observed: {
+        status: 'read',
+        series: { main: 'level', levelUnit: 'ft', flowUnit: 'kcfs' },
+      },
+    });
+    const observedPoints = (result.observed as { series: { points: { validTime: string }[] } })
+      .series.points;
+    expect(observedPoints).toHaveLength(2867);
+    // Reversed newest-first.
+    expect(observedPoints[0]?.validTime).toBe('2026-12-29T12:45:00Z');
+    expect(observedPoints.at(-1)?.validTime).toBe('2026-11-29T14:15:00Z');
+  });
+
+  it('keeps series not_requested on a no-forecast gauge when includeObserved is true', async () => {
+    upstream.nwps.ESLN8 = () => json(gaugeRecord('ESLN8'));
+    upstream.nwps['ESLN8/stageflow'] = () => json(stageflowCapture('WDSC1'));
+
+    const result = await settle(lookObserved('ESLN8'), 0);
+    expect(nwpsPaths()).toEqual(['ESLN8', 'ESLN8/stageflow']);
+    expect(result).toMatchObject({
+      source: 'nwps',
+      series: { status: 'not_requested' },
+      observed: { status: 'read' },
+    });
+  });
+
+  it('shares cache across plain and observed modes in both directions', async () => {
+    const sf = { ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') };
+    upstream.serve('MWEC1');
+    upstream.nwps['MWEC1/stageflow'] = () => json(sf);
+
+    // Plain first: 2 requests.
+    await settle(look('MWEC1'), 0);
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow/forecast']);
+
+    // Then observed: upgrades with ONLY 1 request (/stageflow).
+    const upgraded = await settle(lookObserved('MWEC1'), 0);
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow/forecast', 'MWEC1/stageflow']);
+    expect(upgraded).toMatchObject({ source: 'nwps', observed: { status: 'read' } });
+
+    // Then plain again: 0 requests, observed stays not_requested.
+    const plainAgain = await settle(look('MWEC1'), 0);
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow/forecast', 'MWEC1/stageflow']);
+    expect(plainAgain).toMatchObject({ source: 'nwps', observed: { status: 'not_requested' } });
+  });
+
+  it('holds multiple 6-minute stageflow gauges under the 16 MiB cache budget without evicting', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    const blba = stageflowCapture('BLBA1');
+    for (const id of ['BLBA1', 'BLBA2', 'BLBA3', 'BLBA4']) {
+      const rec = { ...gaugeRecord('ESLN8'), lid: id, usgsId: '' };
+      upstream.nwps[id] = () => json(rec);
+      upstream.nwps[`${id}/stageflow`] = () => json(blba);
+      await settle(lookObserved(id), 0);
+    }
+    expect(nwpsPaths()).toHaveLength(8);
+
+    // Re-reading the first 6-minute gauge still hits cache (2 MiB would have evicted it after 2).
+    const hit = await settle(lookObserved('BLBA1'), 0);
+    expect(hit).toMatchObject({ source: 'nwps', observed: { status: 'read' } });
+    expect(nwpsPaths()).toHaveLength(8);
+  });
+
+  it('does not cache a failed /stageflow on cold or upgrade loads', async () => {
+    upstream.nwps.MWEC1 = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['MWEC1/stageflow'] = () => json({ observed: 'bad' });
+    const coldFail = await settle(lookObserved('MWEC1'), 0);
+    expect(coldFail).toMatchObject({
+      source: 'nwps',
+      series: { status: 'failed' },
+      observed: { status: 'failed' },
+    });
+
+    // Retry succeeds because the failed load was not cached.
+    upstream.nwps['MWEC1/stageflow'] = () =>
+      json({ ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') });
+    const coldRetry = await settle(lookObserved('MWEC1'), 0);
+    expect(coldRetry).toMatchObject({
+      source: 'nwps',
+      series: { status: 'read' },
+      observed: { status: 'read' },
+    });
+
+    // Upgrade failure preserves cached forecastSeries and does not cache the failure.
+    getNwpsService().dispose();
+    initNwpsService();
+    upstream.fetch.mockClear();
+    upstream.serve('MWEC1');
+    await settle(look('MWEC1'), 0);
+    upstream.nwps['MWEC1/stageflow'] = RATE_LIMITED;
+    const upgradeFail = await settle(lookObserved('MWEC1'), 0);
+    expect(upgradeFail).toMatchObject({
+      source: 'nwps',
+      series: { status: 'read' },
+      observed: { status: 'failed', failure: { rateLimited: true, retryAfterSec: 60 } },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    upstream.nwps['MWEC1/stageflow'] = () =>
+      json({ ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') });
+    const upgradeRetry = await settle(lookObserved('MWEC1'), 0);
+    expect(upgradeRetry).toMatchObject({
+      source: 'nwps',
+      series: { status: 'read' },
+      observed: { status: 'read' },
+    });
+  });
+
+  it('propagates caller cancellation during /stageflow upgrade without degrading', async () => {
+    upstream.serve('MWEC1');
+    await settle(look('MWEC1'), 0);
+    upstream.nwps['MWEC1/stageflow'] = hang;
+    const controller = new AbortController();
+    const pending = lookObserved('MWEC1', controller.signal).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await pending).toMatchObject({ code: JsonRpcErrorCode.RequestCancelled });
   });
 });

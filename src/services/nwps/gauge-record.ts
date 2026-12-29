@@ -14,7 +14,15 @@ import {
   toReading,
   toThresholds,
 } from './reading.js';
-import type { ForecastSeries, GaugeDetail, RecordCrest, RiverGauge } from './types.js';
+import type {
+  ForecastSeries,
+  GaugeDetail,
+  HighestObserved,
+  ObservedSeries,
+  RecordCrest,
+  RiverGauge,
+  SeriesPoint,
+} from './types.js';
 
 const text = z.string().nullish();
 const number = z.number().nullish();
@@ -79,12 +87,20 @@ export const gaugeRecordSchema = z.object({
 
 export type GaugeRecord = z.infer<typeof gaugeRecordSchema>;
 
-/** `GET /gauges/{id}/stageflow/forecast`. */
-export const forecastSeriesSchema = z.object({
+const stageflowSideSchema = z.object({
   issuedTime: text,
   primaryUnits: text,
   secondaryUnits: text,
   data: z.array(z.object({ validTime: z.string(), primary: number, secondary: number })).nullish(),
+});
+
+/** `GET /gauges/{id}/stageflow/forecast`. */
+export const forecastSeriesSchema = stageflowSideSchema;
+
+/** `GET /gauges/{id}/stageflow`. */
+export const stageflowSchema = z.object({
+  observed: stageflowSideSchema.nullish(),
+  forecast: stageflowSideSchema.nullish(),
 });
 
 /**
@@ -239,9 +255,9 @@ export function mapGaugeRecord(record: GaugeRecord): { detail: GaugeDetail; gaug
 
 /** A forecast series, or undefined when it holds no points. */
 export function mapForecastSeries(
-  series: z.infer<typeof forecastSeriesSchema>,
+  series: z.infer<typeof forecastSeriesSchema> | null | undefined,
 ): ForecastSeries | undefined {
-  if (!series.data?.length) return;
+  if (!series?.data?.length) return;
   const points = series.data.map(({ validTime, primary, secondary }) => ({
     validTime,
     ...levelAndFlow(
@@ -258,4 +274,63 @@ export function mapForecastSeries(
     main: points.find((point) => point.main !== null)?.main ?? null,
     points: points.map(({ validTime, level, flow }) => ({ validTime, level, flow })),
   };
+}
+
+/** Observed readings from NWPS `/stageflow`, sorted newest first. */
+export function mapObservedSeries(
+  series: z.infer<typeof stageflowSideSchema> | null | undefined,
+): ObservedSeries {
+  if (!series?.data?.length) {
+    return { levelUnit: null, flowUnit: null, main: null, points: [] };
+  }
+  const mapped = series.data.flatMap(({ validTime, primary, secondary }, index) => {
+    const time = presentTime(validTime);
+    if (time === null) return [];
+    return [
+      {
+        index,
+        timeMs: Date.parse(time),
+        validTime: time,
+        ...levelAndFlow(
+          { value: presentValue(primary), unit: series.primaryUnits },
+          { value: presentValue(secondary), unit: series.secondaryUnits },
+        ),
+      },
+    ];
+  });
+  mapped.sort((a, b) => b.timeMs - a.timeMs || a.index - b.index);
+  const unitOf = (key: 'levelUnit' | 'flowUnit') =>
+    mapped.find((point) => point[key] !== null)?.[key] ?? null;
+  return {
+    levelUnit: unitOf('levelUnit'),
+    flowUnit: unitOf('flowUnit'),
+    main: mapped.find((point) => point.main !== null)?.main ?? null,
+    points: mapped.map(({ validTime, level, flow }) => ({ validTime, level, flow })),
+  };
+}
+
+/**
+ * Highest observed main value across `points` (level on level gauges, flow on flow-primary or
+ * flow-only gauges), preserving negatives and breaking ties by earliest timestamp.
+ */
+export function highestObserved(
+  series: Pick<ObservedSeries, 'flowUnit' | 'levelUnit' | 'main'>,
+  points: readonly SeriesPoint[],
+): HighestObserved | null {
+  if (series.main === null) return null;
+  const unit = series.main === 'flow' ? series.flowUnit : series.levelUnit;
+  let best: { timeMs: number; validTime: string; value: number } | undefined;
+  for (const point of points) {
+    const value = point[series.main];
+    if (value === null) continue;
+    const timeMs = Date.parse(point.validTime);
+    if (
+      best === undefined ||
+      value > best.value ||
+      (value === best.value && timeMs < best.timeMs)
+    ) {
+      best = { timeMs, validTime: point.validTime, value };
+    }
+  }
+  return best ? { value: best.value, unit, validTime: best.validTime } : null;
 }

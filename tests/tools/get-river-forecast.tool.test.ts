@@ -25,6 +25,8 @@ import {
   mapRow,
   RATE_LIMITED,
   riverUpstream,
+  STAGEFLOW_CAPTURED_AT,
+  stageflowCapture,
   UNKNOWN_GAUGE,
 } from '../fixtures/river-upstream.js';
 
@@ -137,7 +139,7 @@ describe('a search', () => {
       ].join('\n'),
     );
     expect(text).toContain('- **Observed:** none, NWS has no current observation for this gauge');
-    expect(text).toContain('**Gauges In Range:** 3');
+    expect(text).toContain('**Total:** 3');
     expect(nwpsPaths()).toEqual([]);
   });
 
@@ -265,7 +267,7 @@ describe('paging a search', () => {
       'Returning 3 of 7 gauges, nearest first. Pass nextCursor back as cursor for the next page.',
     );
     expect(notices[1]).toBe(
-      'None of the gauges on this page has a current forecast; 1 of the 7 in range do. Set forecast_only to true, without a cursor, to list only those. Returning 3 of 7 gauges, nearest first, from number 4. Pass nextCursor back as cursor for the next page.',
+      'Flooding gauge not on this page: L0002 (moderate forecast, 2 km). None of the gauges on this page has a current forecast; 1 of the 7 in range do. Set forecast_only to true, without a cursor, to list only those. Returning 3 of 7 gauges, nearest first, from number 4. Pass nextCursor back as cursor for the next page.',
     );
   });
 
@@ -655,5 +657,675 @@ describe('the advertised input', () => {
       ['gauge_not_found', 'notice'],
       ['rate_limited', 'warning'],
     ]);
+  });
+});
+
+describe('circle flood category counts and off-page flooding notice (#118)', () => {
+  function circleGauge(
+    id: string,
+    distanceKmApprox: number,
+    obsStatus: string | null,
+    fcstStatus: string | null,
+  ) {
+    const lat = MIRABEL.latitude + distanceKmApprox / 111.195;
+    const obs =
+      obsStatus === null
+        ? undefined
+        : {
+            ...mapRow('observed', 'MWEC1'),
+            gaugelid: id,
+            status: obsStatus,
+            latitude: lat,
+            longitude: MIRABEL.longitude,
+          };
+    const fcst =
+      fcstStatus === null
+        ? undefined
+        : {
+            ...mapRow('forecast', fcstStatus === 'fcst_not_current' ? 'WDSC1' : 'MWEC1'),
+            gaugelid: id,
+            status: fcstStatus,
+            latitude: lat,
+            longitude: MIRABEL.longitude,
+          };
+    return { obs, fcst };
+  }
+
+  function loadCircle(entries: ReturnType<typeof circleGauge>[]) {
+    upstream.observed = entries.flatMap((e) => (e.obs ? [e.obs] : []));
+    upstream.forecast = entries.flatMap((e) => (e.fcst ? [e.fcst] : []));
+  }
+
+  it('reports floodCategoryCounts across the circle and names off-page flooding gauges (Daytona repro)', async () => {
+    const entries = [
+      ...Array.from({ length: 4 }, (_, i) =>
+        circleGauge(`NOF0${i}`, i + 1, 'no_flooding', 'fcst_not_current'),
+      ),
+      ...Array.from({ length: 6 }, (_, i) =>
+        circleGauge(`NDF0${i}`, i + 5, 'not_defined', 'fcst_not_current'),
+      ),
+      circleGauge('DLAF1', 41.6, 'major', 'major'),
+      ...Array.from({ length: 2 }, (_, i) =>
+        circleGauge(`OOS0${i}`, 43 + i, 'out_of_service', 'out_of_service'),
+      ),
+      circleGauge('ASTF1', 48.7, 'moderate', 'moderate'),
+      circleGauge('OOS02', 49.5, 'out_of_service', 'out_of_service'),
+    ];
+    loadCircle(entries);
+
+    const { data, text } = await run({ ...MIRABEL, radius_km: 50 });
+    expect(nwpsPaths()).toEqual([]);
+    expect(data.floodCategoryCounts).toEqual({
+      observed: { major: 1, moderate: 1, no_flooding: 4, not_defined: 6, out_of_service: 3 },
+      forecast: { major: 1, moderate: 1, fcst_not_current: 10, out_of_service: 3 },
+    });
+    expect(text).toContain('major 1');
+    expect(text).toContain('moderate 1');
+    expect(text).toContain('no_flooding 4');
+    expect(text).toContain('fcst_not_current 10');
+    expect(data.notice).toContain('not on this page');
+    expect(data.notice).toContain('DLAF1 (major observed and forecast, 41.6 km)');
+    expect(data.notice).toContain('ASTF1 (moderate observed and forecast, 48.7 km)');
+    expect(data.notice.indexOf('DLAF1')).toBeLessThan(data.notice.indexOf('ASTF1'));
+  });
+
+  it('orders off-page flooding by max severity, distance, then gaugeId, combines differing sides once, and excludes non-flood categories', async () => {
+    loadCircle([
+      circleGauge('QUIET', 1, 'action', 'no_flooding'),
+      circleGauge('ACTN1', 2, 'action', 'action'),
+      circleGauge('LOWW1', 3, 'low_threshold', 'not_defined'),
+      circleGauge('NULL1', 4, null, 'no_flooding'),
+      circleGauge('MINB1', 5, 'minor', 'fcst_not_current'),
+      circleGauge('MINA1', 5, 'no_flooding', 'minor'),
+      circleGauge('MODF1', 10, 'action', 'moderate'),
+      circleGauge('DIFF1', 20, 'moderate', 'major'),
+      circleGauge('MAJO1', 15, 'major', 'moderate'),
+    ]);
+
+    const { data } = await run({ ...MIRABEL, limit: 1 });
+    // `null` omitted from observed counts.
+    expect(data.floodCategoryCounts.observed).not.toHaveProperty('null');
+    expect(data.notice).not.toContain('ACTN1');
+    expect(data.notice).not.toContain('LOWW1');
+    expect(data.notice).not.toContain('NULL1');
+    expect(data.notice).toContain('MAJO1 (major observed, moderate forecast, 15 km)');
+    expect(data.notice).toContain('DIFF1 (moderate observed, major forecast, 20 km)');
+    expect(data.notice).toContain('MODF1 (moderate forecast, 10 km)');
+    expect(data.notice).toContain('MINA1 (minor forecast, 5 km)');
+    expect(data.notice).toContain('MINB1 (minor observed, 5 km)');
+    // Severity order: major (15 km then 20 km) -> moderate -> minor (gaugeId asc at equal distance).
+    const order = ['MAJO1', 'DIFF1', 'MODF1', 'MINA1', 'MINB1'].map((id) =>
+      data.notice.indexOf(id),
+    );
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // Each gauge listed once even when flooding on both sides.
+    expect(data.notice.match(/MAJO1/g)).toHaveLength(1);
+    expect(data.notice.match(/DIFF1/g)).toHaveLength(1);
+  });
+
+  it('warns on page 2 when flooding gauges sit on an earlier page', async () => {
+    loadCircle([
+      circleGauge('MAJ01', 1, 'major', 'major'),
+      circleGauge('QUI01', 2, 'no_flooding', 'fcst_not_current'),
+      circleGauge('QUI02', 3, 'no_flooding', 'fcst_not_current'),
+    ]);
+    const page1 = await run({ ...MIRABEL, limit: 1 });
+    expect(page1.data.notice).not.toContain('MAJ01');
+    const page2 = await run({ cursor: page1.data.nextCursor });
+    expect(page2.data.notice).toContain('not on this page');
+    expect(page2.data.notice).toContain('MAJ01 (major observed and forecast, 1 km)');
+  });
+
+  it('caps off-page flooding notice at 10 gauges with "and N more"', async () => {
+    const entries = [
+      circleGauge('PAGE1', 1, 'no_flooding', 'fcst_not_current'),
+      ...Array.from({ length: 13 }, (_, i) =>
+        circleGauge(`FL${String(i).padStart(3, '0')}`, i + 2, 'minor', 'fcst_not_current'),
+      ),
+      circleGauge('TOP01', 40, 'major', 'major'),
+    ];
+    loadCircle(entries);
+
+    const { data } = await run({ ...MIRABEL, limit: 1 });
+    expect(data.floodCategoryCounts.observed).toEqual({
+      major: 1,
+      minor: 13,
+      no_flooding: 1,
+    });
+    expect(data.notice).toContain('TOP01 (major observed and forecast, 40 km)');
+    expect(data.notice).toContain('FL008 (minor observed, 10 km)');
+    expect(data.notice).not.toContain('FL009');
+    expect(data.notice).toContain('and 4 more');
+  });
+
+  it('counts matched gauges in floodCategoryCounts and warns of excluded observed flooding under forecast_only (including matched === 0)', async () => {
+    loadCircle([
+      circleGauge('FCST1', 1, 'no_flooding', 'no_flooding'),
+      circleGauge('EXCL1', 5, 'minor', 'fcst_not_current'),
+      circleGauge('EXCL2', 12, 'major', 'fcst_not_current'),
+    ]);
+    const some = await run({ ...MIRABEL, forecast_only: true });
+    expect(some.data.floodCategoryCounts).toEqual({
+      observed: { no_flooding: 1 },
+      forecast: { no_flooding: 1 },
+    });
+    expect(some.data.notice).toContain('EXCL2 (major observed, 12 km)');
+    expect(some.data.notice).toContain('EXCL1 (minor observed, 5 km)');
+    expect(some.data.notice.indexOf('EXCL2')).toBeLessThan(some.data.notice.indexOf('EXCL1'));
+
+    // matched === 0 with excluded circle gauges in observed flood.
+    loadCircle([circleGauge('EXCL1', 5, 'major', 'fcst_not_current')]);
+    const none = await run({ ...MIRABEL, forecast_only: true });
+    expect(none.data.totalCount).toBe(0);
+    expect(none.data.floodCategoryCounts).toEqual({ observed: {}, forecast: {} });
+    expect(none.data.notice).toContain('EXCL1 (major observed, 5 km)');
+    expect(none.data.notice).toContain('Call again without forecast_only');
+  });
+
+  it('omits floodCategoryCounts on gauge_id calls', async () => {
+    upstream.serve('MWEC1');
+    const { data, text } = await run({ gauge_id: 'MWEC1' });
+    expect(data).not.toHaveProperty('floodCategoryCounts');
+    expect(text).not.toContain('Flood categories');
+  });
+
+  it('surfaces off-page flooding across a 116-gauge circle (Santa Rosa repro)', async () => {
+    const entries = [
+      ...Array.from({ length: 10 }, (_, i) =>
+        circleGauge(`Q${String(i).padStart(4, '0')}`, i + 1, 'no_flooding', 'fcst_not_current'),
+      ),
+      circleGauge('CTIC1', 10.2, 'no_flooding', 'moderate'),
+      circleGauge('MWEC1', 13.9, 'action', 'moderate'),
+      circleGauge('GRQC1', 17.8, 'minor', 'fcst_not_current'),
+      circleGauge('SHEC1', 23.5, 'no_flooding', 'minor'),
+      circleGauge('GEYC1', 34.4, 'no_flooding', 'minor'),
+      ...Array.from({ length: 101 }, (_, i) =>
+        circleGauge(
+          `R${String(i).padStart(4, '0')}`,
+          35 + i * 0.1,
+          'no_flooding',
+          'fcst_not_current',
+        ),
+      ),
+    ];
+    loadCircle(entries);
+
+    const { data } = await run({ ...MIRABEL, radius_km: 50 });
+    expect(data.totalCount).toBe(116);
+    expect(data.floodCategoryCounts.observed).toMatchObject({ action: 1, minor: 1 });
+    expect(data.floodCategoryCounts.forecast).toMatchObject({ moderate: 2, minor: 2 });
+    const ids = ['CTIC1', 'MWEC1', 'GRQC1', 'SHEC1', 'GEYC1'];
+    const positions = ids.map((id) => data.notice.indexOf(id));
+    expect(positions.every((pos) => pos >= 0)).toBe(true);
+    expect(positions).toEqual([...positions].sort((a, b) => a - b));
+
+    // With forecast_only: true, GRQC1 is excluded from matched counts but still warned in notice.
+    const fcstOnly = await run({ ...MIRABEL, radius_km: 50, forecast_only: true });
+    expect(fcstOnly.data.totalCount).toBe(4);
+    expect(fcstOnly.data.floodCategoryCounts.observed).not.toHaveProperty('minor');
+    expect(fcstOnly.data.notice).toContain('GRQC1 (minor observed, 17.8 km)');
+  });
+});
+
+describe('observed history on one gauge (#124)', () => {
+  it('returns detail.observedSeries newest first with full-window highest on both surfaces, spending 2 NWPS requests', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    const sf = { ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') };
+    upstream.nwps.MWEC1 = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['MWEC1/stageflow'] = () => json(sf);
+
+    const { data, text } = await run({ gauge_id: 'MWEC1', observed_hours: 24 });
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow']);
+    expect(data.detail.forecastSeries.points).toHaveLength(10);
+    expect(data.gauges[0].highestForecast.issuedTime).toBe('2026-12-27T16:36:00Z');
+    expect(data.detail.observedSeries).toMatchObject({
+      windowStart: '2026-12-28T14:00:00Z',
+      windowEnd: '2026-12-29T14:00:00Z',
+      levelUnit: 'ft',
+      flowUnit: 'kcfs',
+    });
+    expect(data.detail.observedSeries.points[0].validTime).toBe('2026-12-29T12:45:00Z');
+    expect(Date.parse(data.detail.observedSeries.points[0].validTime)).toBeGreaterThan(
+      Date.parse(data.detail.observedSeries.points[1].validTime),
+    );
+    expect(data.totalCount).toBe(data.detail.observedSeries.points.length);
+    expect(data.shown).toBe(data.detail.observedSeries.points.length);
+    expect(data).not.toHaveProperty('nextCursor');
+    expect(text).toContain('#### Observed series');
+    expect(text).toContain('**Total:**');
+    expect(text).not.toContain('**Gauges In Range:**');
+    expect(text).toContain(String(data.detail.observedSeries.highest.value));
+    expect(text).toContain(data.detail.observedSeries.highest.validTime);
+  });
+
+  it('breaks ties by earliest timestamp on WDSC1 and suppresses missing-forecast-series notice', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    const rec = { ...gaugeRecord('ESLN8'), lid: 'WDSC1', usgsId: '' };
+    upstream.nwps.WDSC1 = () => json(rec);
+    upstream.nwps['WDSC1/stageflow'] = () => json(stageflowCapture('WDSC1'));
+
+    const { data } = await run({ gauge_id: 'WDSC1', observed_hours: 720, limit: 10 });
+    expect(nwpsPaths()).toEqual(['WDSC1', 'WDSC1/stageflow']);
+    expect(data.detail.forecastSeries).toBeNull();
+    expect(data.notice).not.toContain('returned no series for this forecast');
+    expect(data.detail.observedSeries.highest).toEqual({
+      value: 18.26,
+      unit: 'ft',
+      validTime: '2026-12-27T15:30:00Z',
+    });
+    expect(data.totalCount).toBe(2868);
+    expect(data.shown).toBe(10);
+    expect(data.nextCursor).toEqual(expect.any(String));
+  });
+
+  it('selects flow as highest on flow-only CFNC1 and preserves negative readings', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    const rec = { ...gaugeRecord('ESLN8'), lid: 'CFNC1', usgsId: '' };
+    upstream.nwps.CFNC1 = () => json(rec);
+    upstream.nwps['CFNC1/stageflow'] = () => json(stageflowCapture('CFNC1'));
+
+    const { data } = await run({ gauge_id: 'CFNC1', observed_hours: 720, limit: 10 });
+    expect(data.detail.observedSeries).toMatchObject({
+      levelUnit: null,
+      flowUnit: 'kcfs',
+      highest: { value: 10.427, unit: 'kcfs', validTime: '2026-12-26T08:15:00Z' },
+    });
+    expect(data.detail.observedSeries.points.every((p: { level: null }) => p.level === null)).toBe(
+      true,
+    );
+
+    // All-negative window preserves the highest negative value (and strips -999).
+    const allNeg = {
+      observed: {
+        primaryUnits: 'ft',
+        secondaryUnits: 'kcfs',
+        data: [
+          { validTime: '2026-12-29T12:00:00Z', primary: -999, secondary: -999 },
+          { validTime: '2026-12-29T12:15:00Z', primary: -2.9, secondary: -999 },
+          { validTime: '2026-12-29T12:30:00Z', primary: -1.4, secondary: -999 },
+        ],
+      },
+      forecast: { data: [] },
+    };
+    upstream.nwps.NEGG1 = () => json({ ...gaugeRecord('ESLN8'), lid: 'NEGG1', usgsId: '' });
+    upstream.nwps['NEGG1/stageflow'] = () => json(allNeg);
+    const neg = await run({ gauge_id: 'NEGG1', observed_hours: 24 });
+    expect(neg.data.detail.observedSeries.highest).toEqual({
+      value: -1.4,
+      unit: 'ft',
+      validTime: '2026-12-29T12:30:00Z',
+    });
+  });
+
+  it('defaults limit to 96, caps at 2880 with enrichment, and pages 6-minute BLBA1 from cache (0 requests)', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    upstream.nwps.BLBA1 = () => json({ ...gaugeRecord('ESLN8'), lid: 'BLBA1', usgsId: '' });
+    upstream.nwps['BLBA1/stageflow'] = () => json(stageflowCapture('BLBA1'));
+
+    const p1 = await run({ gauge_id: 'BLBA1', observed_hours: 720 });
+    expect(p1.data).toMatchObject({ totalCount: 7174, shown: 96 });
+    expect(p1.data.detail.observedSeries.highest).toEqual({
+      value: 2.24,
+      unit: 'ft',
+      validTime: '2026-12-14T09:18:00Z',
+    });
+    expect(nwpsPaths()).toEqual(['BLBA1', 'BLBA1/stageflow']);
+
+    // Page 2 with cursor alone hits cache (0 extra NWPS requests).
+    const p2 = await run({ cursor: p1.data.nextCursor });
+    expect(nwpsPaths()).toEqual(['BLBA1', 'BLBA1/stageflow']);
+    expect(p2.data).toMatchObject({ totalCount: 7174, shown: 96 });
+    expect(p2.data.detail.observedSeries.highest).toEqual(p1.data.detail.observedSeries.highest);
+    expect(Date.parse(p2.data.detail.observedSeries.points[0].validTime)).toBeLessThan(
+      Date.parse(p1.data.detail.observedSeries.points.at(-1).validTime),
+    );
+
+    // Over-cap limit clamps to 2880 and discloses requestedLimit/effectiveLimit.
+    const capped = await run({ gauge_id: 'BLBA1', observed_hours: 720, limit: 4000 });
+    expect(capped.data).toMatchObject({
+      totalCount: 7174,
+      shown: 2880,
+      requestedLimit: 4000,
+      effectiveLimit: 2880,
+    });
+    expect(capped.data.notice).toContain('Requested limit 4000 exceeds the per-page cap of 2880');
+  });
+
+  it('pages across duplicate timestamps with skipAtBefore without skipping or repeating readings', async () => {
+    vi.setSystemTime(Date.parse('2026-12-29T14:00:00Z'));
+    upstream.nwps.TIED1 = () => json({ ...gaugeRecord('ESLN8'), lid: 'TIED1', usgsId: '' });
+    upstream.nwps['TIED1/stageflow'] = () =>
+      json({
+        observed: {
+          primaryUnits: 'ft',
+          secondaryUnits: 'kcfs',
+          data: [
+            { validTime: '2026-12-29T11:00:00Z', primary: 1, secondary: -999 },
+            { validTime: '2026-12-29T12:00:00Z', primary: 2, secondary: -999 },
+            { validTime: '2026-12-29T12:00:00Z', primary: 3, secondary: -999 },
+            { validTime: '2026-12-29T12:00:00Z', primary: 4, secondary: -999 },
+            { validTime: '2026-12-29T13:00:00Z', primary: 5, secondary: -999 },
+          ],
+        },
+        forecast: { data: [] },
+      });
+
+    const collected: number[] = [];
+    let args: Record<string, unknown> = { gauge_id: 'TIED1', observed_hours: 24, limit: 2 };
+    const cursors: unknown[] = [];
+    for (let i = 0; i < 4; i++) {
+      const { data } = await run(args);
+      collected.push(...data.detail.observedSeries.points.map((p: { level: number }) => p.level));
+      if (!data.nextCursor) break;
+      cursors.push(decodeCursor(data.nextCursor, createMockContext()));
+      args = { cursor: data.nextCursor };
+    }
+    expect(collected).toHaveLength(5);
+    expect([...collected].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
+    // Cursor 1 skipped 1 item at 12:00Z; cursor 2 accumulated skipAtBefore to 3 at 12:00Z.
+    expect(cursors[0]).toMatchObject({
+      offset: 0,
+      limit: 2,
+      observed: { gaugeId: 'TIED1', before: '2026-12-29T12:00:00Z', skipAtBefore: 1 },
+    });
+    expect(cursors[1]).toMatchObject({
+      offset: 0,
+      limit: 2,
+      observed: { gaugeId: 'TIED1', before: '2026-12-29T12:00:00Z', skipAtBefore: 3 },
+    });
+  });
+
+  it('continues observed cursor after a USGS site-number lookup with 0 NWPS requests', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    upstream.nwps['11466800'] = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['11466800/stageflow'] = () =>
+      json({ ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') });
+
+    const p1 = await run({ gauge_id: '11466800', observed_hours: 48, limit: 10 });
+    expect(nwpsPaths()).toEqual(['11466800', '11466800/stageflow']);
+    const p2 = await run({ cursor: p1.data.nextCursor });
+    expect(nwpsPaths()).toEqual(['11466800', '11466800/stageflow']);
+    expect(p2.data.gauges[0].gaugeId).toBe('MWEC1');
+    expect(p2.data.shown).toBe(10);
+
+    // Also continues when sent with observed_hours + matching USGS or canonical gauge_id.
+    const p3 = await run({
+      gauge_id: '11466800',
+      observed_hours: 48,
+      cursor: p2.data.nextCursor,
+    });
+    expect(p3.data.shown).toBe(10);
+    expect(nwpsPaths()).toEqual(['11466800', '11466800/stageflow']);
+
+    // Still continues with the USGS gauge_id even after the 5-minute alias cache expires.
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1_000);
+    upstream.nwps.MWEC1 = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['MWEC1/stageflow'] = () =>
+      json({ ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') });
+    const p4 = await run({
+      gauge_id: '11466800',
+      observed_hours: 48,
+      cursor: p3.data.nextCursor,
+    });
+    expect(p4.isError).toBe(false);
+    expect(p4.data.gauges[0].gaugeId).toBe('MWEC1');
+    expect(p4.data.shown).toBe(10);
+
+    // Following the invalid_cursor hint verbatim (gauge_id + cursor, without observed_hours)
+    // still continues the observed walk for both canonical and USGS IDs, and rejects a wrong gauge.
+    const p5 = await run({ gauge_id: 'MWEC1', cursor: p4.data.nextCursor });
+    expect(p5.isError).toBe(false);
+    expect(p5.data.detail.observedSeries.points).toHaveLength(10);
+    expect(p5.data.shown).toBe(10);
+
+    const p6 = await run({ gauge_id: '11466800', cursor: p5.data.nextCursor });
+    expect(p6.isError).toBe(false);
+    expect(p6.data.detail.observedSeries.points).toHaveLength(10);
+
+    const wrongGaugeNoHours = await run({ gauge_id: 'ESLN8', cursor: p5.data.nextCursor });
+    expect(wrongGaugeNoHours.isError).toBe(true);
+    expect(wrongGaugeNoHours.data.error).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { reason: 'invalid_cursor' },
+    });
+  });
+
+  it('clamps observed_hours > 720 with a notice and rejects < 1 or non-integer as -32602', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    upstream.nwps.WDSC1 = () => json({ ...gaugeRecord('ESLN8'), lid: 'WDSC1', usgsId: '' });
+    upstream.nwps['WDSC1/stageflow'] = () => json(stageflowCapture('WDSC1'));
+
+    const clamped = await run({ gauge_id: 'WDSC1', observed_hours: 1000, limit: 5 });
+    expect(clamped.isError).toBe(false);
+    expect(clamped.data.detail.observedSeries.windowStart).toBe('2026-11-29T14:00:00Z');
+    expect(clamped.data.notice).toContain('720');
+
+    for (const bad of [0, -1, 1.5]) {
+      const res = await run({ gauge_id: 'WDSC1', observed_hours: bad });
+      expect(res.isError).toBe(true);
+      expect(res.data.error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    }
+  });
+
+  it('rejects malformed, wrong-mode, mismatched-gauge, or over-cap observed cursors before any request', async () => {
+    const validObserved = {
+      gaugeId: 'MWEC1',
+      windowStart: '2026-12-28T14:00:00Z',
+      windowEnd: '2026-12-29T14:00:00Z',
+      before: '2026-12-29T10:00:00Z',
+      skipAtBefore: 1,
+    };
+    const searchToken = encodeCursor({
+      offset: 10,
+      limit: 10,
+      query: { ...MIRABEL, radiusKm: 50, forecastOnly: false },
+    });
+
+    const badCases: Record<string, unknown>[] = [
+      { cursor: encodeCursor({ offset: 1, limit: 10, observed: validObserved }) },
+      { cursor: encodeCursor({ offset: 0, limit: 2881, observed: validObserved }) },
+      {
+        cursor: encodeCursor({
+          offset: 0,
+          limit: 10,
+          observed: { ...validObserved, skipAtBefore: 0 },
+        }),
+      },
+      {
+        cursor: encodeCursor({
+          offset: 0,
+          limit: 10,
+          observed: { ...validObserved, extra: true },
+        }),
+      },
+      {
+        cursor: encodeCursor({
+          offset: 0,
+          limit: 10,
+          observed: {
+            ...validObserved,
+            windowStart: '2026-12-29T14:00:00Z',
+            windowEnd: '2026-12-28T14:00:00Z',
+          },
+        }),
+      },
+      // Mismatched gauge_id with observed_hours + observed cursor.
+      {
+        gauge_id: 'ESLN8',
+        observed_hours: 24,
+        cursor: encodeCursor({ offset: 0, limit: 10, observed: validObserved }),
+      },
+      // Wrong-mode search cursor with gauge_id + observed_hours.
+      { gauge_id: 'MWEC1', observed_hours: 24, cursor: searchToken },
+    ];
+
+    for (const args of badCases) {
+      const { data, isError } = await run(args);
+      expect(isError, JSON.stringify(args)).toBe(true);
+      expect(data.error, JSON.stringify(args)).toMatchObject({
+        code: JsonRpcErrorCode.InvalidParams,
+        data: { reason: 'invalid_cursor' },
+      });
+    }
+    expect(upstream.fetch).not.toHaveBeenCalled();
+  });
+
+  it('handles empty observed window, NWPS fallback, /stageflow failure, and search with observed_hours', async () => {
+    vi.setSystemTime(Date.parse('2026-12-30T14:00:00Z'));
+    upstream.nwps.WDSC1 = () => json({ ...gaugeRecord('ESLN8'), lid: 'WDSC1', usgsId: '' });
+    upstream.nwps['WDSC1/stageflow'] = () => json(stageflowCapture('WDSC1'));
+    const empty = await run({ gauge_id: 'WDSC1', observed_hours: 1 });
+    expect(empty.isError).toBe(false);
+    expect(empty.data.detail.observedSeries).toMatchObject({ highest: null, points: [] });
+    expect(empty.data).toMatchObject({ totalCount: 0, shown: 0 });
+    expect(empty.data.notice).toContain('No observed readings for WDSC1');
+    expect(empty.text).toContain('No observed readings in this window.');
+
+    // /stageflow-only failure returns observedSeries: null with retry guidance.
+    upstream.nwps.MWEC1 = () => json(gaugeRecord('MWEC1'));
+    upstream.nwps['MWEC1/stageflow'] = RATE_LIMITED;
+    const sfFail = await run({ gauge_id: 'MWEC1', observed_hours: 24 });
+    expect(sfFail.isError).toBe(false);
+    expect(sfFail.data.detail.observedSeries).toBeNull();
+    expect(sfFail.data.detail.forecastSeries).toBeNull();
+    expect(sfFail.data.notice).toContain('60 seconds');
+    expect(sfFail.text).toContain('#### Observed series');
+
+    // Full NWPS failure falls back to map without detail, naming missing observed series.
+    // Second consecutive 429 doubles the pacer cooldown from 60 s to 120 s.
+    await vi.advanceTimersByTimeAsync(60_000);
+    upstream.nwps.MWEC1 = RATE_LIMITED;
+    const mapFallback = await run({ gauge_id: 'MWEC1', observed_hours: 24 });
+    expect(mapFallback.isError).toBe(false);
+    expect(mapFallback.data).not.toHaveProperty('detail');
+    expect(mapFallback.data.notice).toContain('observed series');
+    expect(mapFallback.data.notice).toContain('120 seconds');
+
+    // Coordinate search with observed_hours ignores observed_hours with notice and 0 NWPS requests.
+    upstream.fetch.mockClear();
+    const searchIgnored = await run({ ...MIRABEL, observed_hours: 24 });
+    expect(searchIgnored.isError).toBe(false);
+    expect(nwpsPaths()).toEqual([]);
+    expect(searchIgnored.data.notice).toContain('observed_hours');
+    expect(searchIgnored.data).not.toHaveProperty('detail');
+
+    // Search cursor sent alongside observed_hours continues search and notes observed_hours ignored.
+    lineOfGauges(4);
+    const s1 = await run({ ...MIRABEL, limit: 2 });
+    const s2 = await run({ cursor: s1.data.nextCursor, observed_hours: 24 });
+    expect(s2.isError).toBe(false);
+    expect(idsOf(s2.data)).toEqual(['L0002', 'L0003']);
+    expect(s2.data.notice).toContain('observed_hours');
+
+    // observed_hours alone without gauge_id or coordinates fails with missing_input.
+    const alone = await run({ observed_hours: 24 });
+    expect(alone.isError).toBe(true);
+    expect(alone.data.error.data.reason).toBe('missing_input');
+  });
+
+  it('reuses cache across plain and observed calls and preserves cached forecastSeries on upgrade failure', async () => {
+    vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+    upstream.serve('MWEC1');
+    const plain = await run({ gauge_id: 'MWEC1' });
+    expect(plain.data.detail).not.toHaveProperty('observedSeries');
+    expect(nwpsPaths()).toEqual(['MWEC1', 'MWEC1/stageflow/forecast']);
+
+    // Upgrade fails -> forecastSeries preserved from cache, observedSeries is null.
+    upstream.nwps['MWEC1/stageflow'] = RATE_LIMITED;
+    const failedUpgrade = await run({ gauge_id: 'MWEC1', observed_hours: 24 });
+    expect(failedUpgrade.data.detail.forecastSeries.points).toHaveLength(10);
+    expect(failedUpgrade.data.detail.observedSeries).toBeNull();
+    expect(failedUpgrade.data.notice).toContain('The observed series is missing');
+    expect(failedUpgrade.data.notice).toContain('60 seconds');
+
+    // After cooldown, upgrade succeeds in 1 request (/stageflow).
+    await vi.advanceTimersByTimeAsync(60_000);
+    upstream.nwps['MWEC1/stageflow'] = () =>
+      json({ ...stageflowCapture('MWEC1'), forecast: forecastSeries('MWEC1') });
+    const upgraded = await run({ gauge_id: 'MWEC1', observed_hours: 24 });
+    expect(upgraded.data.detail.observedSeries.points.length).toBeGreaterThan(0);
+    expect(nwpsPaths()).toEqual([
+      'MWEC1',
+      'MWEC1/stageflow/forecast',
+      'MWEC1/stageflow',
+      'MWEC1/stageflow',
+    ]);
+
+    // Subsequent plain gauge_id call spends 0 NWPS requests and omits observedSeries.
+    const plainAfter = await run({ gauge_id: 'MWEC1' });
+    expect(plainAfter.data.detail).not.toHaveProperty('observedSeries');
+    expect(plainAfter.data).not.toHaveProperty('totalCount');
+    expect(nwpsPaths()).toHaveLength(4);
+  });
+});
+
+describe('nws_get_river_forecast with NWS_CLAMP_LIMITS=false (#124)', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('advertises maximum 2880 without default, keeps input root flat, and enforces per-mode caps', async () => {
+    vi.resetModules();
+    vi.stubEnv('NWS_CLAMP_LIMITS', 'false');
+    const { getRiverForecastTool: freshTool } = await import(
+      '@/mcp-server/tools/definitions/get-river-forecast.tool.js'
+    );
+    const { initNwsService: initFreshNws } = await import('@/services/nws/nws-service.js');
+    const { initNwpsService: initFreshNwps, getNwpsService: getFreshNwps } = await import(
+      '@/services/nwps/nwps-service.js'
+    );
+    initFreshNws();
+    initFreshNwps();
+    try {
+      const schema = z.toJSONSchema(freshTool.input, { io: 'input' }) as Record<string, unknown>;
+      expect(schema).not.toHaveProperty('anyOf');
+      expect(schema).not.toHaveProperty('oneOf');
+      expect(schema).not.toHaveProperty('allOf');
+      expect((schema.properties as Record<string, unknown>).limit).toMatchObject({
+        type: 'integer',
+        minimum: 1,
+        maximum: 2880,
+      });
+      expect(
+        (schema.properties as Record<string, Record<string, unknown>>).limit,
+      ).not.toHaveProperty('default');
+
+      // Search rejects > 500 before any request (with or without observed_hours).
+      const searchOver = await runToolContract(freshTool, { ...MIRABEL, limit: 501 } as Input);
+      expect(searchOver.isError).toBe(true);
+      expect((searchOver.structuredContent as { error: { code: number } }).error.code).toBe(
+        JsonRpcErrorCode.InvalidParams,
+      );
+      const searchOverWithObs = await runToolContract(freshTool, {
+        ...MIRABEL,
+        observed_hours: 24,
+        limit: 501,
+      } as Input);
+      expect(searchOverWithObs.isError).toBe(true);
+      expect(upstream.fetch).not.toHaveBeenCalled();
+
+      // Observed rejects > 2880 before any request.
+      const obsOver = await runToolContract(freshTool, {
+        gauge_id: 'MWEC1',
+        observed_hours: 24,
+        limit: 2881,
+      } as Input);
+      expect(obsOver.isError).toBe(true);
+      expect(upstream.fetch).not.toHaveBeenCalled();
+
+      // Observed accepts limit: 2880.
+      vi.setSystemTime(Date.parse(STAGEFLOW_CAPTURED_AT));
+      upstream.nwps.WDSC1 = () => json({ ...gaugeRecord('ESLN8'), lid: 'WDSC1', usgsId: '' });
+      upstream.nwps['WDSC1/stageflow'] = () => json(stageflowCapture('WDSC1'));
+      const obsOk = await runToolContract(freshTool, {
+        gauge_id: 'WDSC1',
+        observed_hours: 720,
+        limit: 2880,
+      } as Input);
+      expect(obsOk.isError).not.toBe(true);
+      expect(obsOk.structuredContent).toMatchObject({ totalCount: 2868, shown: 2868 });
+    } finally {
+      getFreshNwps().dispose();
+    }
   });
 });

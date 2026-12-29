@@ -23,6 +23,33 @@ const WALL_CLOCK_FORMAT = new Intl.DateTimeFormat('en-US', {
 });
 
 /**
+ * Per-zone formatters for `formatTimestamp`. Built once per IANA zone: a
+ * 499-alert page formats ~2,500 timestamps, and constructing a formatter per
+ * call dominated rendering cost (~4 s per page vs ~4 ms cached).
+ */
+const TIMEZONE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+const MAX_TIMEZONE_FORMATS = 128;
+
+function getTimeZoneFormat(timeZone: string): Intl.DateTimeFormat {
+  let formatter = TIMEZONE_FORMATS.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone,
+      timeZoneName: 'short',
+    });
+    if (TIMEZONE_FORMATS.size < MAX_TIMEZONE_FORMATS) {
+      TIMEZONE_FORMATS.set(timeZone, formatter);
+    }
+  }
+  return formatter;
+}
+
+/**
  * Primary IANA time zone for each US state, territory, and DC. NWS zone codes
  * use a 2-letter state prefix (e.g., `WAZ315`, `OKC033`); the prefix is what
  * we look up here. States that span multiple zones (e.g., FL, ID, IN, KS, KY,
@@ -299,17 +326,7 @@ export function formatTimestamp(iso: string, timeZone?: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
 
-  const local = timeZone
-    ? d.toLocaleString('en-US', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-        hour: 'numeric',
-        minute: '2-digit',
-        timeZone,
-        timeZoneName: 'short',
-      })
-    : formatStatedTime(iso);
+  const local = timeZone ? getTimeZoneFormat(timeZone).format(d) : formatStatedTime(iso);
   return local === undefined ? iso : `${local} (${iso})`;
 }
 

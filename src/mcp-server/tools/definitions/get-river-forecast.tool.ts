@@ -795,7 +795,7 @@ export const getRiverForecastTool = tool('nws_get_river_forecast', {
         .string()
         .optional()
         .describe(
-          "Opaque continuation token from a previous response's nextCursor. Continues either a coordinate search (carrying point, radius_km, forecast_only, and limit) or an observed_hours reading walk (carrying gauge, fixed window, and limit) when sent alone or with matching gauge_id and observed_hours. Ignored when gauge_id is given without observed_hours.",
+          "Opaque continuation token from a previous response's nextCursor. Continues either a coordinate search (carrying point, radius_km, forecast_only, and limit) or an observed_hours reading walk (carrying gauge, fixed window, and limit) when sent alone or with matching gauge_id (with or without observed_hours; mismatched gauge_id fails as invalid_cursor). Search cursors are ignored when gauge_id is given without observed_hours.",
         ),
     })
     .strict()

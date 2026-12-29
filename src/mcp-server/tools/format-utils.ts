@@ -23,9 +23,8 @@ const WALL_CLOCK_FORMAT = new Intl.DateTimeFormat('en-US', {
 });
 
 /**
- * Per-zone formatters for `formatTimestamp`. Built once per IANA zone: a
- * 499-alert page formats ~2,500 timestamps, and constructing a formatter per
- * call dominated rendering cost (~4 s per page vs ~4 ms cached).
+ * Per-zone formatters for `formatTimestamp`, bounded at 128 IANA zones so
+ * multi-row responses reuse each zone's formatter instead of rebuilding it per call.
  */
 const TIMEZONE_FORMATS = new Map<string, Intl.DateTimeFormat>();
 const MAX_TIMEZONE_FORMATS = 128;

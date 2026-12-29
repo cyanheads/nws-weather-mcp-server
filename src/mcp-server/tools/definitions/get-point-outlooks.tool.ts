@@ -309,7 +309,7 @@ const outputSchema = z.object({
     .string()
     .nullable()
     .describe(
-      'IANA time zone of the point, used to render local SPC/WPC/WSSI timestamps in text; null when NWS returns no time zone (times stay UTC). CPC dates remain unshifted YYYY-MM-DD calendar dates.',
+      'IANA time zone of the point, used to render local SPC/WPC/WSSI timestamps in text; null when only CPC categories were requested or NWS returns no time zone (SPC/WPC/WSSI times stay UTC). CPC dates remain unshifted YYYY-MM-DD calendar dates.',
     ),
   severe: severeOutlookSchema
     .optional()

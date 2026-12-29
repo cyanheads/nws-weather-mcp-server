@@ -1,6 +1,6 @@
 # nws-weather-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 19:23:32
+Generated on: 2026-12-29 19:21:27
 
 ```text
 nws-weather-mcp-server/
@@ -29,6 +29,7 @@ nws-weather-mcp-server/
 │   ├── 0.12.x/
 │   ├── 0.13.x/
 │   ├── 0.14.x/
+│   ├── 0.15.x/
 │   ├── 0.5.x/
 │   ├── 0.6.x/
 │   ├── 0.7.x/
@@ -164,6 +165,7 @@ nws-weather-mcp-server/
 │   │       │   ├── get-observation-history.tool.ts
 │   │       │   ├── get-observations.tool.ts
 │   │       │   ├── get-office-discussion.tool.ts
+│   │       │   ├── get-point-outlooks.tool.ts
 │   │       │   ├── get-river-forecast.tool.ts
 │   │       │   ├── get-zone-forecast.tool.ts
 │   │       │   ├── index.ts
@@ -187,14 +189,22 @@ nws-weather-mcp-server/
 │   │   │   ├── reading.ts
 │   │   │   └── types.ts
 │   │   ├── nws/
+│   │   │   ├── alert-events.ts
 │   │   │   ├── grid-layers.ts
 │   │   │   ├── interior-point.ts
+│   │   │   ├── metar-temperature.ts
 │   │   │   ├── nws-service.ts
 │   │   │   ├── office-products.ts
 │   │   │   ├── outlook-products.ts
 │   │   │   ├── product-sections.ts
+│   │   │   ├── station-products.ts
 │   │   │   ├── types.ts
 │   │   │   └── zone-products.ts
+│   │   ├── outlooks/
+│   │   │   ├── catalog.ts
+│   │   │   ├── outlook-service.ts
+│   │   │   ├── parsers.ts
+│   │   │   └── types.ts
 │   │   ├── storm-reports/
 │   │   │   ├── event-types.ts
 │   │   │   ├── lsr-product.ts
@@ -210,18 +220,41 @@ nws-weather-mcp-server/
 │   ├── config/
 │   │   └── server-config.test.ts
 │   ├── fixtures/
+│   │   ├── outlooks/
+│   │   │   ├── active-spc-day2-mrgl.json
+│   │   │   ├── active-spc-day3-mrgl.json
+│   │   │   ├── anchorage-cpc-6-10.json
+│   │   │   ├── honolulu-cpc-6-10.json
+│   │   │   ├── honolulu-cpc-monthly-precip.json
+│   │   │   ├── kansas-dummy-spc-firewx.json
+│   │   │   ├── monterey-spc-wx.json
+│   │   │   ├── monterey-wpc-ero.json
+│   │   │   ├── sanjuan-cpc-6-10.json
+│   │   │   ├── seattle-cpc-6-10.json
+│   │   │   ├── seattle-cpc-8-14.json
+│   │   │   ├── seattle-cpc-monthly-precip.json
+│   │   │   ├── seattle-cpc-monthly-temp.json
+│   │   │   ├── seattle-cpc-seasonal-precip.json
+│   │   │   ├── seattle-cpc-seasonal-temp.json
+│   │   │   ├── seattle-spc-firewx.json
+│   │   │   └── truckee-wpc-wssi.json
 │   │   ├── products/
+│   │   │   ├── 1v4-cli.json
+│   │   │   ├── abe-taf-ak.json
 │   │   │   ├── afc-afd.json
 │   │   │   ├── akq-zfp.json
 │   │   │   ├── alu-cwf.json
 │   │   │   ├── at-two.json
 │   │   │   ├── at4-tcd.json
 │   │   │   ├── at4-tcp.json
+│   │   │   ├── bet-cli.json
 │   │   │   ├── bis-fwf.json
 │   │   │   ├── box-afd.json
+│   │   │   ├── box-srf.json
 │   │   │   ├── dvn-sps.json
 │   │   │   ├── dy1-swo.json
 │   │   │   ├── erd-qpf.json
+│   │   │   ├── fai-cli.json
 │   │   │   ├── gum-cwf.json
 │   │   │   ├── key-zfp.json
 │   │   │   ├── lot-hwo.json
@@ -229,12 +262,15 @@ nws-weather-mcp-server/
 │   │   │   ├── lox-afd.json
 │   │   │   ├── ls-glf.json
 │   │   │   ├── mcd-swo.json
+│   │   │   ├── mlb-srf.json
 │   │   │   ├── nt4-off.json
 │   │   │   ├── nt5-off.json
 │   │   │   ├── otx-zfp.json
 │   │   │   ├── oun-sps.json
 │   │   │   ├── ppg-cwf.json
 │   │   │   ├── riw-fwf.json
+│   │   │   ├── sea-cli.json
+│   │   │   ├── sea-taf.json
 │   │   │   ├── sew-afd.wire.json
 │   │   │   ├── sew-cwf.json
 │   │   │   ├── sew-zfp.json
@@ -258,7 +294,12 @@ nws-weather-mcp-server/
 │   │   │   ├── gauge-ESLN8.json
 │   │   │   ├── gauge-MWEC1.json
 │   │   │   ├── map-forecast.json
-│   │   │   └── map-observed.json
+│   │   │   ├── map-observed.json
+│   │   │   ├── stageflow-BLBA1.json
+│   │   │   ├── stageflow-CFNC1.json
+│   │   │   ├── stageflow-forecast-MWEC1.json
+│   │   │   ├── stageflow-MWEC1.json
+│   │   │   └── stageflow-WDSC1.json
 │   │   ├── forecast-captures.ts
 │   │   ├── nws-responses.ts
 │   │   ├── river-upstream.ts
@@ -282,16 +323,22 @@ nws-weather-mcp-server/
 │   │   │   ├── nwps-service.test.ts
 │   │   │   └── reading.test.ts
 │   │   ├── nws/
+│   │   │   ├── alert-events.test.ts
 │   │   │   ├── forecast-amounts.test.ts
 │   │   │   ├── forecast-grid-layers.test.ts
 │   │   │   ├── forecast-periods.test.ts
 │   │   │   ├── grid-layers.test.ts
 │   │   │   ├── interior-point.test.ts
+│   │   │   ├── metar-temperature.test.ts
 │   │   │   ├── nws-service-extended.test.ts
 │   │   │   ├── nws-service.test.ts
 │   │   │   ├── office-filing.test.ts
 │   │   │   ├── product-sections.test.ts
+│   │   │   ├── station-products.test.ts
 │   │   │   └── zone-products.test.ts
+│   │   ├── outlooks/
+│   │   │   ├── outlook-service.test.ts
+│   │   │   └── parsers.test.ts
 │   │   ├── storm-reports/
 │   │   │   ├── event-types.test.ts
 │   │   │   ├── lsr-product.test.ts
@@ -315,6 +362,7 @@ nws-weather-mcp-server/
 │       ├── get-observation-history.tool.test.ts
 │       ├── get-observations.tool.test.ts
 │       ├── get-office-discussion.tool.test.ts
+│       ├── get-point-outlooks.tool.test.ts
 │       ├── get-river-forecast.tool.test.ts
 │       ├── get-zone-forecast.tool.test.ts
 │       ├── input-aliases.test.ts

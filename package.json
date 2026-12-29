@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/nws-weather-mcp-server",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Get US weather forecasts, active and recent alerts, current observations, river forecasts, and storm reports from the National Weather Service. STDIO or Streamable HTTP.",
   "type": "module",
   "main": "dist/index.js",

@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.15.0](changelog/0.15.x/0.15.0.md) — 2026-12-29
+
+Adds nws_get_point_outlooks across 10 NOAA Map Services, observed river history and off-page flooding notices, historical issued_before and CLI/SRF/TAF office products, 5-station observation selection, Alaska airport fallback, and fixes for alert event resolution, mixed-zone county notices, and Pacific island guidance.
+
 ## [0.14.0](changelog/0.14.x/0.14.0.md) — 2026-12-27 · ⚠️ Breaking
 
 Two new tools: nws_get_river_forecast for river levels, official forecasts, and flood stages, and nws_search_storm_reports for what a storm did. Forecasts gain feels-like temperatures, office discussions gain the national severe storm, rainfall, and tropical outlooks, and a forecast with one incomplete period no longer fails.
